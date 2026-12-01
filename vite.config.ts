@@ -8,6 +8,14 @@ try {
 }
 
 export default {
+  resolve: {
+    alias: [
+      {
+        find: /^webtorrent$/,
+        replacement: "webtorrent/dist/webtorrent.min.js",
+      },
+    ],
+  },
   build: {
     outDir: "build",
     // sourcemap: true,
