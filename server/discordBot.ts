@@ -8,12 +8,17 @@ const HOST_NAME = "https://www.watchparty.me";
 const API_NAME = "https://backend.watchparty.me";
 
 const client = new Client({
+  shards: "auto",
   intents: [IntentsBitField.Flags.Guilds, IntentsBitField.Flags.GuildMessages],
 });
 
-client.on("ready", () => {
+client.on(Events.ClientReady, () => {
   console.log("I am ready!");
-  console.log("bot is in %s guilds", client.guilds.cache.size);
+  console.log(
+    "bot is in %s guilds across %s shards",
+    client.guilds.cache.size,
+    client.ws.shards.size,
+  );
 });
 
 client.on(Events.InteractionCreate, async (interaction) => {
