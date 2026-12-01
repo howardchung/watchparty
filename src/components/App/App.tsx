@@ -85,7 +85,7 @@ import { InviteButton } from "../InviteButton/InviteButton";
 import type WebTorrent from "webtorrent";
 import type Hls from "hls.js";
 import { type MediaPlayerClass } from "dashjs";
-import { type Torrent } from "webtorrent";
+import { type Torrent, type TorrentFile } from "webtorrent";
 
 declare global {
   interface Window {
@@ -95,7 +95,7 @@ declare global {
       ourStream: MediaStream | undefined;
       videoRefs: HTMLVideoElementDict;
       videoPCs: PCDict;
-      webtorrent?: WebTorrent.Instance;
+      webtorrent?: WebTorrent;
       hls?: Hls;
       dash?: MediaPlayerClass;
     };
@@ -536,8 +536,7 @@ export class App extends React.Component<AppProps, AppState> {
           if (isMagnet(src)) {
             // WebTorrent
             if (!window.watchparty.webtorrent) {
-              const WebTorrent = //@ts-expect-error
-                (await import("webtorrent/dist/webtorrent.min.js")).default;
+              const WebTorrent = (await import('webtorrent')).default;
               window.watchparty.webtorrent = new WebTorrent();
               const reg = await navigator.serviceWorker?.register("/sw.min.js");
               const worker = reg.active || reg.waiting || reg.installing;
@@ -576,14 +575,13 @@ export class App extends React.Component<AppProps, AppState> {
                   // Selecting a file sets a new URL with the fileIndex set so we go through again
                   this.setMultiSelectModal(true);
                   this.setFileSelection(
-                    files.map((f: WebTorrent.TorrentFile, i: number) => ({
+                    files.map((f: TorrentFile, i: number) => ({
                       name: f.name,
                       url: src + `&fileIndex=${i}`,
                       length: f.length,
                     })),
                   );
                 } else {
-                  //@ts-expect-error
                   target.streamTo(leftVideo);
                 }
                 resolve(undefined);

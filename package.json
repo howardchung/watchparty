@@ -50,7 +50,7 @@
     "@types/react-onclickoutside": "^6.7.10",
     "@types/react-router-dom": "^5.3.3",
     "@types/react-transition-group": "^4.4.12",
-    "@types/webtorrent": "^0.110.1",
+    "@types/webtorrent": "^3.0.0",
     "@types/youtube": "^0.1.2",
     "can-autoplay": "^3.0.2",
     "dashjs": "^5.1.0",
@@ -74,7 +74,7 @@
     "twitch-m3u8": "^1.1.5",
     "typescript": "^7.0.2",
     "vite": "^7.2.7",
-    "webtorrent": "^2.8.5"
+    "webtorrent": "^3.0.21"
   },
   "browserslist": {
     "production": [
