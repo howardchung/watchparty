@@ -188,39 +188,58 @@ export function shuffle(array: any[]) {
   }
 }
 
-export const iceServers = () => [
+const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
+  { urls: "stun:stun.cloudflare.com:3478" },
   { urls: "stun:stun.l.google.com:19302" },
-  {
-    urls: "turn:5.161.207.54:3478",
-    username: "username",
-    credential: "password",
-  },
-  {
-    urls: "turn:5.161.49.183:3478",
-    username: "username",
-    credential: "password",
-  },
-  {
-    urls: "turn:135.181.147.65:3478",
-    username: "username",
-    credential: "password",
-  },
-  {
-    urls: "turn:5.78.83.26:3478",
-    username: "username",
-    credential: "password",
-  },
-  {
-    urls: "turn:5.223.48.157:3478",
-    username: "username",
-    credential: "password",
-  },
-  // {
-  //   urls: 'turn:numb.viagenie.ca',
-  //   credential: 'watchparty',
-  //   username: 'howardzchung@gmail.com',
-  // },
 ];
+
+const ICE_REFRESH_BUFFER_MS = 5 * 60 * 1000;
+
+let cachedIceServers: { servers: RTCIceServer[]; expiresAt: number } | null =
+  null;
+let inflightIceServers: Promise<RTCIceServer[]> | null = null;
+
+export const iceServers = (): RTCIceServer[] =>
+  cachedIceServers?.servers ?? DEFAULT_ICE_SERVERS;
+
+export const getIceServers = async (): Promise<RTCIceServer[]> => {
+  if (
+    cachedIceServers &&
+    Date.now() < cachedIceServers.expiresAt - ICE_REFRESH_BUFFER_MS
+  ) {
+    return cachedIceServers.servers;
+  }
+  if (inflightIceServers) {
+    return inflightIceServers;
+  }
+  inflightIceServers = fetch(serverPath + "/iceServers")
+    .then(async (resp) => {
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status}`);
+      }
+      const data = (await resp.json()) as {
+        iceServers?: RTCIceServer[];
+        expiresAt?: number;
+      };
+      if (!Array.isArray(data?.iceServers) || data.iceServers.length === 0) {
+        throw new Error("Empty iceServers response");
+      }
+      const expiresAt =
+        typeof data.expiresAt === "number"
+          ? data.expiresAt
+          : Date.now() + 60 * 60 * 1000;
+      cachedIceServers = { servers: data.iceServers, expiresAt };
+      return data.iceServers;
+    })
+    .catch((err) => {
+      console.warn("Failed to fetch /iceServers, falling back to STUN:", err);
+      return cachedIceServers?.servers ?? DEFAULT_ICE_SERVERS;
+    })
+    .finally(() => {
+      inflightIceServers = null;
+    });
+  return inflightIceServers;
+};
 
 export const serverPath =
   config.VITE_SERVER_HOST ||

@@ -7,7 +7,7 @@ import {
   getOrCreateClientId,
   getColorForStringHex,
   getDefaultPicture,
-  iceServers,
+  getIceServers,
   softWhite,
 } from "../../utils/utils";
 import { UserMenu } from "../UserMenu/UserMenu";
@@ -72,7 +72,7 @@ export class VideoChat extends React.Component<VideoChatProps> {
       if (pc.connectionState === "failed" || pc.connectionState === "closed") {
         pc.close();
         delete window.watchparty.videoPCs[from];
-        this.updateWebRTC();
+        await this.updateWebRTC();
         pc = window.watchparty.videoPCs[from];
         if (!pc) {
           return;
@@ -118,6 +118,8 @@ export class VideoChat extends React.Component<VideoChatProps> {
         console.warn(e);
       }
     }
+    // Pre-fetch ephemeral TURN credentials while setting up media
+    void getIceServers();
     window.watchparty.ourStream = stream;
     // alert server we've joined video chat
     this.socket.emit("CMD:joinVideo");
@@ -172,12 +174,16 @@ export class VideoChat extends React.Component<VideoChatProps> {
     );
   };
 
-  updateWebRTC = () => {
+  updateWebRTC = async () => {
+    if (!window.watchparty.ourStream) {
+      // We haven't started video chat, exit
+      return;
+    }
+    const rtcIceServers = await getIceServers();
     const ourStream = window.watchparty.ourStream;
     const videoPCs = window.watchparty.videoPCs;
     const videoRefs = window.watchparty.videoRefs;
     if (!ourStream) {
-      // We haven't started video chat, exit
       return;
     }
     const selfId = getOrCreateClientId();
@@ -204,7 +210,7 @@ export class VideoChat extends React.Component<VideoChatProps> {
         videoPCs[id] = new RTCPeerConnection();
         videoRefs[id].srcObject = ourStream;
       } else {
-        const pc = new RTCPeerConnection({ iceServers: iceServers() });
+        const pc = new RTCPeerConnection({ iceServers: rtcIceServers });
         videoPCs[id] = pc;
         // Add our own video as outgoing stream
         ourStream?.getTracks().forEach((track) => {
