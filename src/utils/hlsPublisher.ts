@@ -53,40 +53,6 @@ function computeTargetDimensions(
   return { width: toEven(w), height: toEven(h) };
 }
 
-function waitForVideoTrack(
-  stream: MediaStream,
-  signal: AbortSignal,
-  timeoutMs = 10_000,
-): Promise<MediaStreamTrack> {
-  const existing = stream.getVideoTracks()[0];
-  if (existing) {
-    return Promise.resolve(existing);
-  }
-  return new Promise((resolve, reject) => {
-    const cleanup = () => {
-      clearTimeout(timer);
-      stream.removeEventListener("addtrack", onAddTrack);
-      signal.removeEventListener("abort", onAbort);
-    };
-    const onAbort = () => {
-      cleanup();
-      reject(new DOMException("Aborted", "AbortError"));
-    };
-    const onAddTrack = (e: MediaStreamTrackEvent) => {
-      if (e.track.kind === "video") {
-        cleanup();
-        resolve(e.track);
-      }
-    };
-    const timer = setTimeout(() => {
-      cleanup();
-      reject(new Error("Timed out waiting for video track"));
-    }, timeoutMs);
-    signal.addEventListener("abort", onAbort, { once: true });
-    stream.addEventListener("addtrack", onAddTrack);
-  });
-}
-
 function parseMasterUrl(masterUrl: string): {
   baseDir: string;
   query: string;
@@ -132,19 +98,10 @@ export class HlsPublisher implements RelayPublisher {
     const { baseDir, query } = parseMasterUrl(masterUrl);
     const signal = this.abortController.signal;
 
-    const videoTrack = await waitForVideoTrack(stream, signal);
-    if (this.stopped) {
-      return;
+    const videoTrack = stream.getVideoTracks()[0];
+    if (!videoTrack) {
+      throw new Error("No video track found in stream.");
     }
-
-    // Brief yield so captureStream() can attach its audio track alongside the video track
-    if (stream.getAudioTracks().length === 0) {
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    if (this.stopped) {
-      return;
-    }
-
     const audioTrack = stream.getAudioTracks()[0];
     const videoSettings = videoTrack.getSettings();
     const { width, height } = computeTargetDimensions(
@@ -304,7 +261,7 @@ export interface HlsFilePublisherOptions {
 }
 
 /**
- * Processes a local File directly with WebCodecs + mediabunny (no video.captureStream()),
+ * Processes a local File directly with WebCodecs + mediabunny,
  * producing 1-second CMAF HLS segments paced ahead of the sharer's playhead and restarting
  * cleanly on seeks.
  */
