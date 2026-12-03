@@ -150,7 +150,6 @@ export class P2PFileBroadcaster {
 
   private epoch = 0;
   private runStartTime = 0;
-  private runPublishedUntil = 0;
   private currentMimeType = "";
   private currentInitSegment: Uint8Array | null = null;
   private cachedFragments: CachedFragment[] = [];
@@ -380,10 +379,23 @@ export class P2PFileBroadcaster {
         return;
       }
       const targetTime = this.options.video.currentTime || 0;
-      const withinWindow =
-        targetTime >= this.runStartTime - 1 &&
-        targetTime <= this.runPublishedUntil + 2;
-      if (!withinWindow) {
+      const buffered = this.options.video.buffered;
+      let inBuffered = false;
+      if (buffered.length === 0) {
+        // Avoid restarting on the programmatic seek right after feedInit before the first fragment arrives
+        inBuffered = Math.abs(targetTime - this.runStartTime) <= 1;
+      } else {
+        for (let i = 0; i < buffered.length; i++) {
+          if (
+            targetTime >= buffered.start(i) - 0.5 &&
+            targetTime <= buffered.end(i) + 2
+          ) {
+            inBuffered = true;
+            break;
+          }
+        }
+      }
+      if (!inBuffered) {
         void this.startRun(targetTime).catch((err) => {
           if (!this.stopped) {
             const error = err instanceof Error ? err : new Error(String(err));
@@ -449,7 +461,6 @@ export class P2PFileBroadcaster {
     const signal = runAbort.signal;
 
     this.runStartTime = Math.max(0, startTime);
-    this.runPublishedUntil = this.runStartTime;
     this.currentInitSegment = null;
     this.currentMimeType = "";
     this.cachedFragments = [];
@@ -555,7 +566,6 @@ export class P2PFileBroadcaster {
           if (this.stopped || signal.aborted) {
             return;
           }
-          this.runPublishedUntil = Math.max(this.runPublishedUntil, fileTime + 1);
           this.broadcastFragment(epoch, frag.timestamp, frag.data);
         }
       },
