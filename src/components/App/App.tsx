@@ -1198,6 +1198,12 @@ export class App extends React.Component<AppProps, AppState> {
       );
       return;
     }
+    if (!useRelay && !isP2PFileShareSupported()) {
+      this.showError(
+        "Your browser doesn't support MediaSource, which is required for file sharing.",
+      );
+      return;
+    }
     const files = await openFileSelector();
     if (!files) {
       return;
@@ -1238,31 +1244,25 @@ export class App extends React.Component<AppProps, AppState> {
     this.localSetMute(false);
     leftVideo.play();
     this.isLocalStreamAFile = true;
-    if (useRelay || isP2PFileShareSupported()) {
-      // Both HLS relay and P2P DataChannel fileshare process the File directly via mediabunny (no video.captureStream())
-      this.localFileToPublish = file;
-      this.localStreamToPublish = undefined;
-      this.socket.emit("CMD:joinScreenShare", {
-        file: true,
-        relay: useRelay,
-      });
-    } else {
-      this.localFileToPublish = undefined;
-      //@ts-expect-error
-      this.localStreamToPublish = leftVideo?.captureStream();
-      if (this.localStreamToPublish) {
-        this.socket.emit("CMD:joinScreenShare", {
-          file: true,
-          relay: false,
-        });
-      }
-    }
+    // Both HLS relay and P2P DataChannel fileshare process the File directly via mediabunny
+    this.localFileToPublish = file;
+    this.localStreamToPublish = undefined;
+    this.socket.emit("CMD:joinScreenShare", {
+      file: true,
+      relay: useRelay,
+    });
   };
 
   startScreenShare = async (useRelay: boolean) => {
     if (useRelay && !isHlsPublishSupported()) {
       this.showError(
         "Your browser doesn't support WebCodecs, which is required for relay streaming.",
+      );
+      return;
+    }
+    if (!useRelay && !isP2PFileShareSupported()) {
+      this.showError(
+        "Your browser doesn't support MediaSource, which is required for file sharing.",
       );
       return;
     }
