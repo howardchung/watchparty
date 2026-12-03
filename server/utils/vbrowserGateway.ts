@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
 import http, { type IncomingMessage } from "node:http";
 import https from "node:https";
 import type { Duplex } from "node:stream";
@@ -12,6 +13,47 @@ export interface VBrowserTarget {
   hostname: string;
   port: number;
   tls: boolean;
+}
+
+export function isVBrowserTlsEnabled(provider?: string): boolean {
+  if (provider === "Docker") {
+    return Boolean(
+      config.NODE_ENV === "development" &&
+        config.SSL_KEY_FILE &&
+        config.SSL_CRT_FILE,
+    );
+  }
+  const flag = String(config.VBROWSER_TLS ?? "").toLowerCase();
+  return flag === "1" || flag === "true";
+}
+
+let cachedCaCert: { source: string; pem: string } | null = null;
+
+export function getVBrowserTlsOptions(): Pick<
+  https.RequestOptions,
+  "ca" | "rejectUnauthorized" | "servername"
+> {
+  const caSetting = config.VBROWSER_CA_CERT;
+  if (caSetting) {
+    let pem: string;
+    if (cachedCaCert && cachedCaCert.source === caSetting) {
+      pem = cachedCaCert.pem;
+    } else {
+      pem = caSetting.includes("-----BEGIN")
+        ? caSetting
+        : fs.readFileSync(caSetting, "utf8");
+      cachedCaCert = { source: caSetting, pem };
+    }
+    return {
+      ca: pem,
+      rejectUnauthorized: true,
+      servername: "vbrowser",
+    };
+  }
+  return {
+    rejectUnauthorized: false,
+    servername: "vbrowser",
+  };
 }
 
 export function getVBrowserProxyPath(roomId: string): string {
@@ -54,12 +96,7 @@ export function parseVBrowserTarget(
     return null;
   }
 
-  const tls = Boolean(
-    provider === "Docker" &&
-      config.NODE_ENV === "development" &&
-      config.SSL_KEY_FILE &&
-      config.SSL_CRT_FILE,
-  );
+  const tls = isVBrowserTlsEnabled(provider);
   const defaultPort = tls ? 443 : 80;
   const port = parsed.port ? Number(parsed.port) : defaultPort;
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -71,6 +108,48 @@ export function parseVBrowserTarget(
     port,
     tls,
   };
+}
+
+export function vmRequestText(
+  host: string,
+  pathname: string,
+  options?: { provider?: string; timeoutMs?: number },
+): Promise<string> {
+  const target = parseVBrowserTarget(host, options?.provider);
+  if (!target) {
+    return Promise.reject(new Error(`Invalid VM host: ${host}`));
+  }
+  const timeoutMs = options?.timeoutMs ?? 1000;
+
+  return new Promise((resolve, reject) => {
+    const reqOptions: https.RequestOptions = {
+      hostname: target.hostname,
+      port: target.port,
+      path: pathname,
+      method: "GET",
+      timeout: timeoutMs,
+      ...(target.tls ? getVBrowserTlsOptions() : {}),
+    };
+    const transport = target.tls ? https : http;
+    const req = transport.request(reqOptions, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (chunk: Buffer) => chunks.push(chunk));
+      res.on("end", () => {
+        const status = res.statusCode ?? 0;
+        if (status < 200 || status >= 300) {
+          reject(new Error(`HTTP ${status}`));
+          return;
+        }
+        resolve(Buffer.concat(chunks).toString("utf8"));
+      });
+      res.on("error", reject);
+    });
+    req.on("timeout", () => {
+      req.destroy(new Error("VM HTTP request timed out"));
+    });
+    req.on("error", reject);
+    req.end();
+  });
 }
 
 function tokensEqual(a: string, b: string): boolean {
@@ -196,6 +275,7 @@ export function attachVBrowserGateway(
       method: "GET",
       headers,
       timeout: HANDSHAKE_TIMEOUT_MS,
+      ...(target.tls ? getVBrowserTlsOptions() : {}),
     });
 
     const onClientCloseBeforeUpgrade = () => {

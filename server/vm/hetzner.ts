@@ -263,7 +263,13 @@ export class Hetzner extends VMManager {
         user_data: fs
           .readFileSync(import.meta.dirname + "/../../dev/vbrowser.sh")
           .toString()
-          .replace("{VBROWSER_ADMIN_KEY}", config.VBROWSER_ADMIN_KEY),
+          .replace("{VBROWSER_ADMIN_KEY}", config.VBROWSER_ADMIN_KEY)
+          .replace(
+            "{VBROWSER_ALLOWED_IP}",
+            /^[0-9a-fA-F.:/,\s]*$/.test(config.VBROWSER_ALLOWED_IP)
+              ? config.VBROWSER_ALLOWED_IP
+              : "",
+          ),
         location: this.getRandomDatacenter(),
       }),
     });

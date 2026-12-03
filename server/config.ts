@@ -56,6 +56,9 @@ const defaults = {
   MEDIASOUP_SERVER: "", // Optional, URL of the MediaSoup server to broadcast to for larger screen/file shares
   TWITCH_PROXY_PATH: "", // Optional, URL of the server that can proxy twitch HLS stream playlists and segments
   VBROWSER_ADMIN_KEY: "", // Optional, the key to hit admin endpoints on the vbrowser
+  VBROWSER_TLS: "", // Set to "1" or "true" to connect to VBrowser VMs over HTTPS/WSS (port 443)
+  VBROWSER_CA_CERT: "", // Optional, path to custom CA PEM file to strictly verify VBrowser VM TLS certs
+  VBROWSER_ALLOWED_IP: "", // Optional, comma-separated WatchParty server IP(s)/CIDR(s) allowed to reach VBrowser TCP 443/5000
   OPENSUBTITLES_KEY: "", // Optional, key to OpenSubtitles API
 };
 
