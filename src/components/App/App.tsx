@@ -92,8 +92,8 @@ import {
   IconX,
 } from "@tabler/icons-react";
 import { InviteButton } from "../InviteButton/InviteButton";
-import type WebTorrent from "webtorrent";
 import type Hls from "hls.js";
+import type WebTorrent from "webtorrent";
 import { type MediaPlayerClass } from "dashjs";
 import { type Torrent, type TorrentFile } from "webtorrent";
 
@@ -289,7 +289,6 @@ export class App extends React.Component<AppProps, AppState> {
   socket: Socket = null!;
   hlsPublisher: RelayPublisher | null = null;
   hlsPublishTokens = new Map<string, string>();
-  hlsRelayPlayer: Hls | null = null;
   hlsRelayUrl: string | null = null;
   hlsRelayAbortController: AbortController | null = null;
   ytDebounce = true;
@@ -657,19 +656,7 @@ export class App extends React.Component<AppProps, AppState> {
             }
             window.watchparty.dash.initialize(leftVideo, src);
           } else if (isHls(src) && window.MediaSource) {
-            // Prefer using hls.js if MediaSource Extensions are supported
-            // otherwise fallback to native HLS support using video tag (i.e. iPhones)
-            if (!window.watchparty.hls) {
-              const Hls = (await import("hls.js")).default;
-              window.watchparty.hls = new Hls();
-              window.watchparty.hls.on(Hls.Events.LEVEL_LOADED, (_, data) => {
-                const isLiveStream = data.details.live;
-                this.setState({ isLiveStream });
-                console.log("HLS level loaded: isLive %s", isLiveStream);
-              });
-            }
-            window.watchparty.hls.loadSource(src);
-            window.watchparty.hls.attachMedia(leftVideo);
+            await this.loadHlsSource(leftVideo, src);
           }
           // else if (isMpegTs(src)) {
           //   const mpegts = (await import('mpegts.js')).default;
@@ -1253,14 +1240,47 @@ export class App extends React.Component<AppProps, AppState> {
     }
   };
 
+  loadHlsSource = async (leftVideo: HTMLMediaElement, src: string) => {
+    if (!window.MediaSource) {
+      leftVideo.src = src;
+      return;
+    }
+    if (!window.watchparty.hls) {
+      const Hls = (await import("hls.js")).default;
+      const hls = new Hls();
+      let networkRetries = 0;
+      hls.on(Hls.Events.LEVEL_LOADED, (_, data) => {
+        networkRetries = 0;
+        const isLiveStream =
+          data.details.live && !this.state.roomMedia.startsWith("fileshare://");
+        this.setState({ isLiveStream });
+        console.log("HLS level loaded: isLive %s", isLiveStream);
+      });
+      hls.on(Hls.Events.ERROR, (_event, data) => {
+        if (!data.fatal) {
+          return;
+        }
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRetries < 5) {
+          networkRetries += 1;
+          hls.startLoad();
+        } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+          hls.recoverMediaError();
+        }
+      });
+      window.watchparty.hls = hls;
+    }
+    window.watchparty.hls.loadSource(src);
+    window.watchparty.hls.attachMedia(leftVideo);
+  };
+
   stopHlsRelay = () => {
     if (this.hlsRelayAbortController) {
       this.hlsRelayAbortController.abort();
       this.hlsRelayAbortController = null;
     }
-    if (this.hlsRelayPlayer) {
-      this.hlsRelayPlayer.destroy();
-      this.hlsRelayPlayer = null;
+    if (this.hlsRelayUrl && window.watchparty.hls) {
+      window.watchparty.hls.stopLoad();
+      window.watchparty.hls.detachMedia();
     }
     this.hlsRelayUrl = null;
     if (this.hlsPublisher) {
@@ -1345,9 +1365,9 @@ export class App extends React.Component<AppProps, AppState> {
       this.hlsRelayAbortController.abort();
       this.hlsRelayAbortController = null;
     }
-    if (this.hlsRelayPlayer) {
-      this.hlsRelayPlayer.destroy();
-      this.hlsRelayPlayer = null;
+    if (this.hlsRelayUrl && window.watchparty.hls) {
+      window.watchparty.hls.stopLoad();
+      window.watchparty.hls.detachMedia();
     }
 
     this.hlsRelayUrl = hlsUrl;
@@ -1390,48 +1410,9 @@ export class App extends React.Component<AppProps, AppState> {
     }
     leftVideo.srcObject = null;
 
-    if (window.MediaSource) {
-      const Hls = (await import("hls.js")).default;
-      if (abortController.signal.aborted || this.hlsRelayUrl !== hlsUrl) {
-        return;
-      }
-      const isFileRelay = this.state.roomMedia.startsWith("fileshare://");
-      const hls = new Hls(
-        isFileRelay
-          ? {
-              // HlsFilePublisher intentionally buffers ahead of the playhead, so never
-              // let hls.js speed up playbackRate or jump forward to chase the live edge.
-              lowLatencyMode: false,
-              liveSyncDurationCount: 2,
-              liveMaxLatencyDurationCount: Infinity,
-              maxLiveSyncPlaybackRate: 1,
-              backBufferLength: 30,
-            }
-          : {
-              lowLatencyMode: true,
-              liveSyncDurationCount: 2,
-              liveMaxLatencyDurationCount: 5,
-              maxLiveSyncPlaybackRate: 1.5,
-              backBufferLength: 10,
-            },
-      );
-      this.hlsRelayPlayer = hls;
-      let networkRetries = 0;
-      hls.on(Hls.Events.ERROR, (_event, data) => {
-        if (!data.fatal || this.hlsRelayPlayer !== hls) {
-          return;
-        }
-        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRetries < 5) {
-          networkRetries += 1;
-          hls.startLoad();
-        } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-          hls.recoverMediaError();
-        }
-      });
-      hls.loadSource(hlsUrl);
-      hls.attachMedia(leftVideo);
-    } else {
-      leftVideo.src = hlsUrl;
+    await this.loadHlsSource(leftVideo, hlsUrl);
+    if (abortController.signal.aborted || this.hlsRelayUrl !== hlsUrl) {
+      return;
     }
     this.localPlay();
   };
