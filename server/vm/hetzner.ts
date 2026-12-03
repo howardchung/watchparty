@@ -16,7 +16,6 @@ export class Hetzner extends VMManager {
   minRetries = 5;
   reuseVMs = true;
   id = "Hetzner";
-  gateway = config.HETZNER_GATEWAY;
   imageId = config.HETZNER_IMAGE;
 
   private getRandomDatacenter() {
@@ -305,15 +304,10 @@ export class Hetzner extends VMManager {
 
   mapServerObject = (server: any): VM => {
     const public_ip = server.public_net?.ipv4?.ip;
-    // const private_ip = server.private_net?.[0]?.ip;
     const ip = public_ip;
-    // We can use either the public or private IP for communicating between gateway and VM
-    // Only signaling traffic goes through here since the video is transmitted over WebRTC
-    // The private IP requires the server and gateway to be on the same network and there is a limit to the number of servers allowed
     return {
       id: server.id?.toString(),
-      // The gateway handles SSL termination and proxies to the private IP
-      host: ip ? `${this.gateway}/?ip=${ip}` : "",
+      host: ip || "",
       provider: this.id,
       large: this.isLarge,
       region: this.region,

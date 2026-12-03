@@ -27,6 +27,7 @@ import { resolveShard } from "./utils/resolveShard.ts";
 import { makeRoomName, makeUserName } from "./utils/moniker.ts";
 import { getStats } from "./utils/getStats.ts";
 import { getHlsFile, putHlsFile } from "./utils/hlsRelay.ts";
+import { attachVBrowserGateway } from "./utils/vbrowserGateway.ts";
 
 // Last-resort safety net: a stray rejected promise shouldn't take down every room on this shard.
 // Socket handlers are individually guarded in room.ts, this catches anything we missed.
@@ -64,7 +65,12 @@ if (config.SSL_KEY_FILE && config.SSL_CRT_FILE) {
 }
 server?.listen(config.PORT, config.HOST);
 
-const io = new Server(server, { cors: {}, transports: ["websocket"] });
+const io = new Server(server, {
+  cors: {},
+  transports: ["websocket"],
+  // Let attachVBrowserGateway handle /vbrowser/:roomId/ws upgrades cleanly
+  destroyUpgrade: false,
+});
 io.engine.use(async (req: any, res: Response, next: () => void) => {
   const roomId = req._query.roomId;
   if (!roomId) {
@@ -109,6 +115,9 @@ io.engine.use(async (req: any, res: Response, next: () => void) => {
 });
 
 const rooms = new Map<string, Room>();
+if (server) {
+  attachVBrowserGateway(server, (roomKey) => rooms.get(roomKey)?.vBrowser);
+}
 // Following functions iterate over in-memory rooms
 safeInterval("minuteMetrics", minuteMetrics, 60 * 1000);
 safeInterval("release", release, releaseInterval);
