@@ -102,7 +102,7 @@ export const isMagnet = (input: string) => {
 };
 
 // Direct links to video files, i.e. things the browser can fetch and play (or convert) as a plain media file.
-// Excludes pages/streams that are resolved or played by dedicated players (YouTube, HLS, DASH, Reddit/Twitch
+// Excludes pages/streams that are resolved or played by dedicated players (YouTube, HLS, DASH, Reddit
 // links that the server resolves, etc.)
 export const isDirectVideoUrl = (input: string) => {
   return (
@@ -111,7 +111,7 @@ export const isDirectVideoUrl = (input: string) => {
     !isHls(input) &&
     !isDash(input) &&
     !isMpegTs(input) &&
-    !/^https?:\/\/(www\.|old\.)?(reddit|twitch)\.(com|tv)(\/|$)/.test(input)
+    !/^https?:\/\/(www\.|old\.)?reddit\.com(\/|$)/.test(input)
   );
 };
 

@@ -158,7 +158,6 @@ export async function getStats() {
   const vBrowserStageFails = await redis?.lrange("vBrowserStageFails", 0, -1);
   const vBrowserSessionMS = await redis?.lrange("vBrowserSessionMS", 0, -1);
   // const vBrowserVMLifetime = await redis?.lrange('vBrowserVMLifetime', 0, -1);
-  const proxyReqs = await getRedisCountDay("proxyReqs");
   const urlStarts = await getRedisCountDay("urlStarts");
   const streamStarts = await getRedisCountDay("streamStarts");
   const playlistAdds = await getRedisCountDay("playlistAdds");
@@ -252,7 +251,6 @@ export async function getStats() {
       deleteAccounts,
       chatMessages,
       addReactions,
-      proxyReqs,
       urlStarts,
       streamStarts,
       playlistAdds,

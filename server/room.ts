@@ -11,8 +11,6 @@ import {
   getYoutubeVideoID,
   isYouTube,
 } from "./utils/youtube.ts";
-//@ts-expect-error
-import twitch from "twitch-m3u8";
 import { type QueryResult } from "pg";
 import { Docker } from "./vm/docker.ts";
 import { createHlsStream, deleteHlsStream } from "./utils/hlsRelay.ts";
@@ -673,36 +671,6 @@ export class Room {
     redisCount("urlStarts");
     if (config.STREAM_PATH && data?.startsWith(config.STREAM_PATH)) {
       redisCount("streamStarts");
-    }
-    if (
-      data?.startsWith("https://www.twitch.tv") ||
-      data?.startsWith("https://twitch.tv")
-    ) {
-      try {
-        // Extract m3u8 data
-        // Note this won't work directly since Twitch will reject requests from the wrong origin--need to proxy the m3u8 playlist
-        const channel = data.split("/").slice(-1)[0];
-        const isStream = isNaN(Number(channel));
-        let streams = [];
-        if (isStream) {
-          streams = await twitch.getStream(channel);
-        } else {
-          streams = await twitch.getVod(channel);
-        }
-        // console.log(streams);
-        const target =
-          streams.find((str: any) => str.quality.includes("(source)")) ||
-          streams[0];
-        const parsed = new URL(target?.url);
-        const newUrl = new URL(config.TWITCH_PROXY_PATH);
-        newUrl.pathname = "/proxy" + parsed.pathname;
-        newUrl.searchParams.set("host", parsed.host);
-        newUrl.searchParams.set("displayName", data);
-        newUrl.search = newUrl.searchParams.toString();
-        data = newUrl.toString();
-      } catch (e) {
-        console.warn(e);
-      }
     }
     this.cmdHost(socket, data);
   };

@@ -1957,13 +1957,6 @@ export class App extends React.Component<AppProps, AppState> {
         (index != null ? ` (file ${index})` : "")
       );
     }
-    if (input.includes("/proxy")) {
-      const urlParsed = new URLSearchParams(input);
-      const displayName = urlParsed.get("displayName");
-      if (displayName) {
-        return displayName;
-      }
-    }
     return input;
   };
 
