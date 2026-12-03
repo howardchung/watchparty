@@ -18,6 +18,7 @@ export abstract class VMManager {
   private limitSize = 0;
   private minSize = 0;
   protected hostname: string | undefined;
+  private queueCountProvider: () => number = () => 0;
 
   constructor({ isLarge, region, limitSize, minSize, hostname }: PoolConfig) {
     this.isLarge = isLarge;
@@ -41,6 +42,14 @@ export abstract class VMManager {
 
   public getLimitSize = () => {
     return this.limitSize;
+  };
+
+  public setQueueCountProvider = (fn: () => number) => {
+    this.queueCountProvider = fn;
+  };
+
+  public getQueuedCount = () => {
+    return this.queueCountProvider();
   };
 
   public getTargetBuffer = () => {
@@ -282,16 +291,19 @@ export abstract class VMManager {
       const availableCount = await this.getAvailableCount();
       const stagingCount = await this.getStagingCount();
       const currentSize = await this.getCurrentSize();
+      const effectiveTarget = this.getTargetBuffer() + this.getQueuedCount();
       let launch = false;
       launch =
-        availableCount + stagingCount < this.getTargetBuffer() &&
+        availableCount + stagingCount < effectiveTarget &&
         currentSize < (this.getLimitSize() || Infinity);
       if (launch) {
         console.log(
           "[RESIZE-INCR]",
           this.getPoolName(),
           "target:",
-          this.getTargetBuffer(),
+          effectiveTarget,
+          "queued:",
+          this.getQueuedCount(),
           "available:",
           availableCount,
           "staging:",

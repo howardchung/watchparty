@@ -449,6 +449,10 @@ export class Room {
     if (roomObj.vBrowser) {
       this.vBrowser = roomObj.vBrowser;
     }
+    if (this.video === "vbrowser://" && !this.vBrowser) {
+      // Clear stale queued state left over from a shard restart
+      this.video = "";
+    }
     if (roomObj.lock) {
       this.lock = roomObj.lock;
     }
@@ -1185,13 +1189,30 @@ export class Room {
       clientId,
     };
     this.vBrowserQueue = queue;
+    const VBROWSER_QUEUE_TIMEOUT_MS = 5 * 60 * 1000;
+    let lastQueuePos = -1;
+    let lastQueueLen = -1;
     try {
-      // Check if a vbrowser is available
       // Keep going only while this request is still the active one. Stopping the vBrowser,
       // changing the video or starting another one replaces/clears the queue entry.
       while (this.vBrowserQueue === queue) {
         const { queueTime, isLarge, region, uid, roomId, clientId } = queue;
+        if (this.roster.length === 0) {
+          // Room became empty while waiting in queue
+          break;
+        }
+        if (Date.now() - Number(queueTime) > VBROWSER_QUEUE_TIMEOUT_MS) {
+          this.io
+            .of(this.roomId)
+            .emit(
+              "errorMessage",
+              "Timed out waiting for a virtual browser. Please try again.",
+            );
+          break;
+        }
         let assignment: AssignedVM | undefined = undefined;
+        let queuePosition = 0;
+        let queueLength = 0;
         try {
           if (stateless) {
             const pass = crypto.randomUUID();
@@ -1216,7 +1237,14 @@ export class Room {
               },
             );
             if (resp.ok) {
-              assignment = await resp.json();
+              const payload = await resp.json();
+              if (payload && typeof payload === "object" && "vm" in payload) {
+                assignment = payload.vm ?? undefined;
+                queuePosition = Number(payload.position) || 0;
+                queueLength = Number(payload.queueLength) || 0;
+              } else {
+                assignment = payload ?? undefined;
+              }
             }
           }
         } catch (e) {
@@ -1257,6 +1285,18 @@ export class Room {
               "@" +
               getVBrowserProxyPath(this.roomId),
           );
+          break;
+        }
+        if (
+          queuePosition > 0 &&
+          (queuePosition !== lastQueuePos || queueLength !== lastQueueLen)
+        ) {
+          lastQueuePos = queuePosition;
+          lastQueueLen = queueLength;
+          this.io.of(this.roomId).emit("REC:vBrowserQueue", {
+            position: queuePosition,
+            queueLength,
+          });
         }
         await new Promise((resolve) => setTimeout(resolve, 1000));
       }
@@ -1264,6 +1304,22 @@ export class Room {
       // Never leave a stale queue entry behind, it would block future starts
       if (this.vBrowserQueue === queue) {
         this.vBrowserQueue = undefined;
+      }
+      this.io.of(this.roomId).emit("REC:vBrowserQueue", null);
+      if (!this.vBrowser) {
+        if (!stateless) {
+          void fetch(
+            "http://localhost:" + config.VMWORKER_PORT + "/cancelVM",
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ roomId: this.roomId }),
+            },
+          ).catch(() => {});
+        }
+        if (this.video === "vbrowser://") {
+          this.cmdHost(null, "");
+        }
       }
     }
   };

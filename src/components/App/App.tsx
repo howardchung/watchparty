@@ -199,6 +199,7 @@ interface AppState {
   // Audio tracks of the file being converted on this device, and which one is playing
   audioTracks: AudioTrackInfo[] | undefined;
   audioTrackId: number | undefined;
+  vBrowserQueueStatus: { position: number; queueLength: number } | null;
 }
 
 export class App extends React.Component<AppProps, AppState> {
@@ -285,6 +286,7 @@ export class App extends React.Component<AppProps, AppState> {
     convertEnabled: window.localStorage.getItem("watchparty-convert") === "1",
     audioTracks: undefined,
     audioTrackId: undefined,
+    vBrowserQueueStatus: null,
   };
   socket: Socket = null!;
   hlsPublisher: RelayPublisher | null = null;
@@ -472,6 +474,12 @@ export class App extends React.Component<AppProps, AppState> {
         if (data?.streamId && data?.publishToken) {
           this.hlsPublishTokens.set(data.streamId, data.publishToken);
         }
+      },
+    );
+    socket.on(
+      "REC:vBrowserQueue",
+      (status: { position: number; queueLength: number } | null) => {
+        this.setState({ vBrowserQueueStatus: status });
       },
     );
     socket.on("REC:host", async (data: HostState) => {
@@ -2481,7 +2489,10 @@ export class App extends React.Component<AppProps, AppState> {
                               <Loader />
                               <div>
                                 {this.playingVBrowser()
-                                  ? "Launching virtual browser. This can take up to a minute."
+                                  ? this.state.vBrowserQueueStatus &&
+                                    this.state.vBrowserQueueStatus.position > 1
+                                    ? `Waiting in virtual browser queue (position ${this.state.vBrowserQueueStatus.position} of ${this.state.vBrowserQueueStatus.queueLength})...`
+                                    : "Launching virtual browser. This can take up to a minute."
                                   : ""}
                               </div>
                             </div>

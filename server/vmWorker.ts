@@ -1,46 +1,152 @@
 import config from "./config.ts";
 import { getBgVMManagers } from "./vm/utils.ts";
+import type { VMManager } from "./vm/base.ts";
 import express from "express";
+
+const QUEUE_HEARTBEAT_TTL_MS = 10_000;
+
+interface QueueEntry {
+  roomId: string;
+  uid: string;
+  isLarge: boolean;
+  region: string;
+  enqueuedAt: number;
+  lastSeen: number;
+}
 
 const app = express();
 const vmManagers = getBgVMManagers();
+const queues = new Map<string, QueueEntry[]>();
 
 app.use(express.json());
 
+function queueKey(isLarge: boolean, region: string): string {
+  return `${isLarge ? "large" : "std"}:${region || "any"}`;
+}
+
+function pruneQueues(now = Date.now()): void {
+  for (const [key, list] of queues.entries()) {
+    const active = list.filter(
+      (entry) => now - entry.lastSeen <= QUEUE_HEARTBEAT_TTL_MS,
+    );
+    if (active.length === 0) {
+      queues.delete(key);
+    } else if (active.length !== list.length) {
+      queues.set(key, active);
+    }
+  }
+}
+
+function removeRoomFromQueues(roomId: string): void {
+  if (!roomId) {
+    return;
+  }
+  for (const [key, list] of queues.entries()) {
+    const next = list.filter((entry) => entry.roomId !== roomId);
+    if (next.length === 0) {
+      queues.delete(key);
+    } else if (next.length !== list.length) {
+      queues.set(key, next);
+    }
+  }
+}
+
+function getQueueCountForPool(mgr: VMManager): number {
+  pruneQueues();
+  let count = 0;
+  for (const list of queues.values()) {
+    for (const entry of list) {
+      if (
+        entry.isLarge === mgr.getIsLarge() &&
+        (!entry.region || entry.region === mgr.getRegion())
+      ) {
+        count += 1;
+      }
+    }
+  }
+  return count;
+}
+
 Object.values(vmManagers).forEach((manager) => {
-  manager?.runBackgroundJobs();
+  if (manager) {
+    manager.setQueueCountProvider(() => getQueueCountForPool(manager));
+    manager.runBackgroundJobs();
+  }
 });
 
 app.post("/assignVM", async (req, res) => {
   try {
-    // Find a pool that matches the size and region requirements
-    const pools = Object.values(vmManagers).filter((mgr) => {
-      return (
-        mgr.getIsLarge() === Boolean(req.body.isLarge) &&
-        (mgr.getRegion() === req.body.region || !req.body.region)
-      );
-    });
-    let vm = null;
-    // Sequentially try each to give earlier pools preference
-    // We might want to add the ability to load balance as well by randomly selecting between pools with same priority
-    for (let pool of pools) {
-      console.log(
-        "try assignVM from pool:",
-        pool.getPoolName(),
-        req.body.roomId,
-        req.body.uid,
-      );
-      vm = await pool.assignVM(req.body.roomId, req.body.uid);
-      if (vm) {
-        res.json(vm);
-        return;
+    const isLarge = Boolean(req.body.isLarge);
+    const region = String(req.body.region || "");
+    const roomId = String(req.body.roomId || "");
+    const uid = String(req.body.uid || "");
+
+    const now = Date.now();
+    pruneQueues(now);
+
+    const key = queueKey(isLarge, region);
+    let queue = queues.get(key);
+    if (!queue) {
+      queue = [];
+      queues.set(key, queue);
+    }
+
+    let entryIndex = queue.findIndex((e) => e.roomId === roomId);
+    if (entryIndex >= 0) {
+      queue[entryIndex].lastSeen = now;
+    } else {
+      queue.push({
+        roomId,
+        uid,
+        isLarge,
+        region,
+        enqueuedAt: now,
+        lastSeen: now,
+      });
+      entryIndex = queue.length - 1;
+    }
+
+    const position = entryIndex + 1;
+    const queueLength = queue.length;
+
+    // Strict FIFO: only the head of the queue attempts to claim a VM
+    if (position === 1) {
+      const pools = Object.values(vmManagers).filter((mgr) => {
+        return (
+          mgr.getIsLarge() === isLarge &&
+          (mgr.getRegion() === region || !region)
+        );
+      });
+      for (const pool of pools) {
+        console.log(
+          "try assignVM from pool:",
+          pool.getPoolName(),
+          roomId,
+          uid,
+        );
+        const vm = await pool.assignVM(roomId, uid);
+        if (vm) {
+          removeRoomFromQueues(roomId);
+          const remaining = queues.get(key)?.length ?? 0;
+          res.json({ vm, position: 0, queueLength: remaining });
+          return;
+        }
       }
     }
-    res.json(null);
+
+    res.json({ vm: null, position, queueLength });
   } catch (e) {
     console.warn(e);
     res.status(500).end();
   }
+});
+
+app.post("/cancelVM", (req, res) => {
+  const roomId = String(req.body?.roomId || "");
+  if (roomId) {
+    removeRoomFromQueues(roomId);
+  }
+  res.status(204).end();
 });
 
 app.post("/releaseVM", async (req, res) => {
@@ -59,9 +165,9 @@ app.post("/releaseVM", async (req, res) => {
   }
 });
 
-app.get("/stats", async (req, res) => {
+app.get("/stats", async (_req, res) => {
   const vmManagerStats: AnyDict = {};
-  for (let [key, vmManager] of Object.entries(vmManagers)) {
+  for (const [key, vmManager] of Object.entries(vmManagers)) {
     const availableVBrowsers = await vmManager?.getAvailableVBrowsers();
     const stagingVBrowsers = await vmManager?.getStagingVBrowsers();
     const size = await vmManager?.getCurrentSize();
@@ -69,8 +175,8 @@ app.get("/stats", async (req, res) => {
       vmManagerStats[key] = {
         availableVBrowsers,
         stagingVBrowsers,
-        bufferSize: vmManager?.getTargetBuffer(),
-        // terminationVBrowsers,
+        bufferSize: vmManager.getTargetBuffer(),
+        queuedCount: vmManager.getQueuedCount(),
         size,
       };
     }
@@ -78,11 +184,11 @@ app.get("/stats", async (req, res) => {
   res.json(vmManagerStats);
 });
 
-app.get("/isFreePoolFull", async (req, res) => {
+app.get("/isFreePoolFull", async (_req, res) => {
   const freePools = Object.values(vmManagers).filter((mgr) => {
     return mgr?.getIsLarge() === false && mgr?.getLimitSize() > 0;
   });
-  const fullResult = await Promise.all<Boolean>(
+  const fullResult = await Promise.all<boolean>(
     freePools.map(async (freePool) => {
       let isFull = false;
       if (freePool) {
@@ -91,14 +197,14 @@ app.get("/isFreePoolFull", async (req, res) => {
         const currentSize = await freePool.getCurrentSize();
         isFull = Boolean(
           limitSize > 0 &&
-          (Number(availableCount) === 0 ||
-            Number(currentSize) - Number(availableCount) > limitSize * 0.95),
+            (Number(availableCount) === 0 ||
+              Number(currentSize) - Number(availableCount) > limitSize * 0.95),
         );
       }
       return isFull;
     }),
   );
-  const isFull = freePools.length && fullResult.every(Boolean);
+  const isFull = Boolean(freePools.length && fullResult.every(Boolean));
   res.json({ isFull });
 });
 
