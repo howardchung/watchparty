@@ -48,6 +48,12 @@ import {
   isClientTranscodeSupported,
   type AudioTrackInfo,
 } from "../../utils/clientTranscode";
+import {
+  isP2PFileShareSupported,
+  P2P_FILESHARE_CHANNEL,
+  P2PFileBroadcaster,
+  P2PFileReceiver,
+} from "../../utils/p2pFileShare";
 import firebase from "firebase/compat/app";
 import { SubtitleModal } from "../Modal/SubtitleModal";
 import { HTML } from "./HTML";
@@ -281,8 +287,11 @@ export class App extends React.Component<AppProps, AppState> {
   mediasoupSubSocket: Socket | null = null;
   ytDebounce = true;
   localStreamToPublish?: MediaStream;
+  localFileToPublish?: File;
   isLocalStreamAFile = false;
   transcoder?: ClientTranscoder;
+  p2pFileBroadcaster?: P2PFileBroadcaster;
+  p2pFileReceiver?: P2PFileReceiver;
   publisherConns: PCDict = {};
   consumerConn?: RTCPeerConnection;
   progressUpdater?: number;
@@ -329,6 +338,8 @@ export class App extends React.Component<AppProps, AppState> {
     document.removeEventListener("fullscreenchange", this.onFullScreenChange);
     document.removeEventListener("keydown", this.onKeydown);
     window.clearInterval(this.heartbeat);
+    void this.p2pFileBroadcaster?.stop();
+    this.p2pFileReceiver?.destroy();
   }
 
   init = async () => {
@@ -1202,14 +1213,25 @@ export class App extends React.Component<AppProps, AppState> {
       leftVideo.src = URL.createObjectURL(file);
     }
     leftVideo.play();
-    //@ts-expect-error
-    this.localStreamToPublish = leftVideo?.captureStream();
     this.isLocalStreamAFile = true;
-    if (this.localStreamToPublish) {
+    if (!useMediaSoup && isP2PFileShareSupported()) {
+      // P2P fileshare streams fragmented MP4 directly over RTCDataChannels (no video.captureStream())
+      this.localFileToPublish = file;
+      this.localStreamToPublish = undefined;
       this.socket.emit("CMD:joinScreenShare", {
         file: true,
-        mediasoup: useMediaSoup,
+        mediasoup: false,
       });
+    } else {
+      this.localFileToPublish = undefined;
+      //@ts-expect-error
+      this.localStreamToPublish = leftVideo?.captureStream();
+      if (this.localStreamToPublish) {
+        this.socket.emit("CMD:joinScreenShare", {
+          file: true,
+          mediasoup: useMediaSoup,
+        });
+      }
     }
   };
 
@@ -1592,7 +1614,16 @@ export class App extends React.Component<AppProps, AppState> {
 
   stopPublishingLocalStream = async () => {
     this.stopConvert();
-    if (this.localStreamToPublish) {
+    if (this.p2pFileBroadcaster) {
+      const b = this.p2pFileBroadcaster;
+      this.p2pFileBroadcaster = undefined;
+      void b.stop();
+    }
+    if (this.p2pFileReceiver) {
+      this.p2pFileReceiver.destroy();
+      this.p2pFileReceiver = undefined;
+    }
+    if (this.localStreamToPublish || this.localFileToPublish) {
       this.socket.emit("CMD:leaveScreenShare");
       // We don't actually need to unmute if it's a fileshare but this is fine
       this.localSetMute(false);
@@ -1602,6 +1633,7 @@ export class App extends React.Component<AppProps, AppState> {
         track.stop();
       });
     this.localStreamToPublish = undefined;
+    this.localFileToPublish = undefined;
     if (this.consumerConn) {
       this.consumerConn.close();
       this.consumerConn = undefined;
@@ -1652,6 +1684,34 @@ export class App extends React.Component<AppProps, AppState> {
 
     // We're the sharer, create a connection to each other member
     if (sharer?.id === selfId) {
+      const useDataChannelFile = Boolean(
+        this.isLocalStreamAFile && this.localFileToPublish,
+      );
+      if (useDataChannelFile && !this.p2pFileBroadcaster) {
+        const broadcaster = new P2PFileBroadcaster({
+          file: this.localFileToPublish!,
+          video: this.HTMLInterface.getVideoEl(),
+          onError: (err) => {
+            if (this.p2pFileBroadcaster === broadcaster) {
+              this.showError(`File share failed: ${err.message}`);
+              this.stopPublishingLocalStream();
+            }
+          },
+        });
+        this.p2pFileBroadcaster = broadcaster;
+        void broadcaster.start().catch((err) => {
+          console.error("Failed to start P2P file broadcaster:", err);
+          if (this.p2pFileBroadcaster === broadcaster) {
+            this.showError(
+              err instanceof Error
+                ? err.message
+                : "Failed to start P2P file share",
+            );
+            this.stopPublishingLocalStream();
+          }
+        });
+      }
+
       // Delete and close any connections that aren't in the current member list (maybe someone disconnected)
       // This allows them to rejoin later
       const clientIds = new Set(this.state.participants.map((p) => p.id));
@@ -1659,6 +1719,7 @@ export class App extends React.Component<AppProps, AppState> {
         if (!clientIds.has(key)) {
           value.close();
           delete this.publisherConns[key];
+          this.p2pFileBroadcaster?.removePeer(key);
         }
       });
 
@@ -1672,11 +1733,6 @@ export class App extends React.Component<AppProps, AppState> {
           // Set up the RTCPeerConnection for sharing media to each member
           const pc = new RTCPeerConnection({ iceServers: iceServers() });
           this.publisherConns[id] = pc;
-          this.localStreamToPublish?.getTracks().forEach((track) => {
-            if (this.localStreamToPublish != null) {
-              pc.addTrack(track, this.localStreamToPublish);
-            }
-          });
           pc.onicecandidate = (event) => {
             // We generated an ICE candidate, send it to peer
             if (event.candidate) {
@@ -1689,6 +1745,16 @@ export class App extends React.Component<AppProps, AppState> {
             await pc.setLocalDescription(offer);
             this.sendSignalSS(id, { sdp: pc.localDescription }, true);
           };
+          if (useDataChannelFile && this.p2pFileBroadcaster) {
+            const dc = pc.createDataChannel(P2P_FILESHARE_CHANNEL);
+            this.p2pFileBroadcaster.addPeer(id, dc);
+          } else {
+            this.localStreamToPublish?.getTracks().forEach((track) => {
+              if (this.localStreamToPublish != null) {
+                pc.addTrack(track, this.localStreamToPublish);
+              }
+            });
+          }
         }
       });
     }
@@ -1712,6 +1778,19 @@ export class App extends React.Component<AppProps, AppState> {
           leftVideo.src = "";
           leftVideo.srcObject = event.streams[0];
           this.localPlay();
+        }
+      };
+      pc.ondatachannel = (event: RTCDataChannelEvent) => {
+        if (event.channel.label === P2P_FILESHARE_CHANNEL) {
+          const leftVideo = this.HTMLInterface.getVideoEl();
+          if (leftVideo) {
+            this.p2pFileReceiver?.destroy();
+            this.p2pFileReceiver = new P2PFileReceiver(
+              leftVideo,
+              event.channel,
+              () => this.localPlay(),
+            );
+          }
         }
       };
     }
