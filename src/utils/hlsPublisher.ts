@@ -3,7 +3,6 @@ import type { Conversion, Input, Output } from "mediabunny";
 export const HLS_SEGMENT_DURATION_SECONDS = 1;
 const HLS_PLAYLIST_WINDOW = 6;
 const FILE_LOOKAHEAD_SECONDS = 5;
-const SEEK_DEBOUNCE_MS = 200;
 const MAX_VIDEO_HEIGHT = 1080;
 const VIDEO_BITRATE = 2_500_000;
 const AUDIO_BITRATE = 128_000;
@@ -11,6 +10,8 @@ const AUDIO_BITRATE = 128_000;
 export interface RelayPublisher {
   start(): Promise<void>;
   stop(): Promise<void>;
+  getDuration?(): number;
+  seekTo?(time: number): void;
 }
 
 let ac3Registered = false;
@@ -268,47 +269,37 @@ export interface HlsFilePublisherOptions {
 export class HlsFilePublisher implements RelayPublisher {
   private readonly options: HlsFilePublisherOptions;
   private input: Input | null = null;
+  private fileDuration = 0;
   private activeConversion: Conversion | null = null;
   private runAbortController: AbortController | null = null;
-  private seekDebounceTimer: number | undefined = undefined;
   private stopped = false;
   private epoch = 0;
   private mediaSequenceOffset = 0;
   private maxMediaSequenceSeen = 0;
   private runStartTime = 0;
-  private runPublishedUntil = 0;
-  private onSeekingBound: () => void;
+  private videoTimeAtRunStart = 0;
 
   constructor(options: HlsFilePublisherOptions) {
     this.options = options;
-    this.onSeekingBound = () => this.handleSeeking();
   }
 
-  private handleSeeking(): void {
+  getDuration(): number {
+    return this.fileDuration;
+  }
+
+  seekTo(time: number): void {
     if (this.stopped) {
       return;
     }
-    window.clearTimeout(this.seekDebounceTimer);
-    this.seekDebounceTimer = window.setTimeout(() => {
-      if (this.stopped) {
-        return;
+    const targetTime = Math.max(0, time);
+    void this.startRun(targetTime).catch((err) => {
+      if (!this.stopped) {
+        const error = err instanceof Error ? err : new Error(String(err));
+        console.error("[hlsFilePublisher] seek restart failed:", error);
+        this.options.onError?.(error);
+        void this.stop();
       }
-      const targetTime = this.options.video.currentTime || 0;
-      // Only restart if seeking outside the window already published by the current run
-      const withinWindow =
-        targetTime >= this.runStartTime - 1 &&
-        targetTime <= this.runPublishedUntil + 2;
-      if (!withinWindow) {
-        void this.startRun(targetTime).catch((err) => {
-          if (!this.stopped) {
-            const error = err instanceof Error ? err : new Error(String(err));
-            console.error("[hlsFilePublisher] seek restart failed:", error);
-            this.options.onError?.(error);
-            void this.stop();
-          }
-        });
-      }
-    }, SEEK_DEBOUNCE_MS);
+    });
   }
 
   private async cancelCurrentRun(): Promise<void> {
@@ -344,14 +335,17 @@ export class HlsFilePublisher implements RelayPublisher {
   }
 
   private async waitForPlayhead(
-    targetFileTime: number,
+    runElapsedTarget: number,
     signal: AbortSignal,
   ): Promise<void> {
-    while (
-      !this.stopped &&
-      !signal.aborted &&
-      targetFileTime > (this.options.video.currentTime || 0) + FILE_LOOKAHEAD_SECONDS
-    ) {
+    while (!this.stopped && !signal.aborted) {
+      const playedSinceRunStart = Math.max(
+        0,
+        (this.options.video.currentTime || 0) - this.videoTimeAtRunStart,
+      );
+      if (runElapsedTarget <= playedSinceRunStart + FILE_LOOKAHEAD_SECONDS) {
+        return;
+      }
       await new Promise<void>((resolve) => {
         const timer = window.setTimeout(() => {
           signal.removeEventListener("abort", onAbort);
@@ -382,7 +376,7 @@ export class HlsFilePublisher implements RelayPublisher {
     const signal = runAbort.signal;
 
     this.runStartTime = Math.max(0, startTime);
-    this.runPublishedUntil = this.runStartTime;
+    this.videoTimeAtRunStart = this.options.video.currentTime || 0;
 
     const { masterUrl, publishToken } = this.options;
     const { baseDir, query } = parseMasterUrl(masterUrl);
@@ -439,13 +433,12 @@ export class HlsFilePublisher implements RelayPublisher {
 
       if (isMediaSegment) {
         uploadedSegmentCount += 1;
-        const segmentEndTime =
-          this.runStartTime + uploadedSegmentCount * HLS_SEGMENT_DURATION_SECONDS;
-        await this.waitForPlayhead(segmentEndTime, signal);
+        const runElapsedTarget =
+          uploadedSegmentCount * HLS_SEGMENT_DURATION_SECONDS;
+        await this.waitForPlayhead(runElapsedTarget, signal);
         if (this.stopped || signal.aborted) {
           return;
         }
-        this.runPublishedUntil = segmentEndTime;
       }
 
       let body: BodyInit = buffer;
@@ -575,9 +568,19 @@ export class HlsFilePublisher implements RelayPublisher {
       formats: mb.ALL_FORMATS,
       source: new mb.BlobSource(this.options.file),
     });
+    try {
+      const dur = await this.input.computeDuration();
+      if (Number.isFinite(dur) && dur > 0) {
+        this.fileDuration = dur;
+      }
+    } catch {
+      // Duration optional
+    }
+    if (this.stopped) {
+      return;
+    }
 
-    this.options.video.addEventListener("seeking", this.onSeekingBound);
-    await this.startRun(this.options.video.currentTime || 0);
+    await this.startRun(0);
   }
 
   async stop(): Promise<void> {
@@ -585,8 +588,6 @@ export class HlsFilePublisher implements RelayPublisher {
       return;
     }
     this.stopped = true;
-    window.clearTimeout(this.seekDebounceTimer);
-    this.options.video.removeEventListener("seeking", this.onSeekingBound);
     await this.cancelCurrentRun();
     if (this.input) {
       this.input.dispose();

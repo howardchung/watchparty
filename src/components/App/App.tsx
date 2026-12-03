@@ -1186,12 +1186,8 @@ export class App extends React.Component<AppProps, AppState> {
     }
   };
 
-  // Shares a file from this device. With convert, the file is first transcoded in this browser using WebCodecs
-  // into a format browsers can play (see clientTranscode.ts), then shared the same way as an unconverted file.
-  startFileShare = async (
-    useRelay: boolean,
-    options?: { convert?: boolean },
-  ) => {
+  // Shares a file from this device directly via mediabunny (P2P DataChannel fMP4 or HLS relay)
+  startFileShare = async (useRelay: boolean) => {
     if (useRelay && !isHlsPublishSupported()) {
       this.showError(
         "Your browser doesn't support WebCodecs, which is required for relay streaming.",
@@ -1209,42 +1205,12 @@ export class App extends React.Component<AppProps, AppState> {
       return;
     }
     const file = files[0];
-    if (options?.convert && !isClientTranscodeSupported()) {
-      this.showError("Your browser doesn't support converting videos");
-      return;
-    }
     this.stopConvert();
     this.Player().clearState();
-    const leftVideo = this.HTMLInterface.getVideoEl();
-    if (options?.convert) {
-      const transcoder = this.createTranscoder(file, leftVideo, 0, (err) => {
-        // Conversion failed mid-share
-        this.showError(`Conversion failed: ${err.message}`);
-        this.stopPublishingLocalStream();
-      });
-      try {
-        await transcoder.start();
-      } catch (err) {
-        console.error(err);
-        if (this.transcoder === transcoder) {
-          this.stopConvert();
-          this.showError(
-            err instanceof Error ? err.message : "Unable to convert this file",
-          );
-        }
-        return;
-      }
-      if (this.transcoder !== transcoder) {
-        // Cancelled while starting up
-        return;
-      }
-    } else {
-      leftVideo.src = URL.createObjectURL(file);
-    }
     this.localSetMute(false);
-    leftVideo.play();
     this.isLocalStreamAFile = true;
     // Both HLS relay and P2P DataChannel fileshare process the File directly via mediabunny
+    // and display the shared stream on leftVideo just like a viewer
     this.localFileToPublish = file;
     this.localStreamToPublish = undefined;
     this.socket.emit("CMD:joinScreenShare", {
@@ -1517,7 +1483,11 @@ export class App extends React.Component<AppProps, AppState> {
         ) {
           await this.publishHlsRelay(hlsPath);
         }
-      } else if (!this.isLocalStreamAFile) {
+        // For fileshare, display our own HLS relay stream on leftVideo just like a viewer
+        if (this.isLocalStreamAFile) {
+          await this.subscribeHlsRelay(hlsPath);
+        }
+      } else {
         await this.subscribeHlsRelay(hlsPath);
       }
       return;
@@ -1532,6 +1502,10 @@ export class App extends React.Component<AppProps, AppState> {
         const broadcaster = new P2PFileBroadcaster({
           file: this.localFileToPublish!,
           video: this.HTMLInterface.getVideoEl(),
+          onLocalReady: () => {
+            this.localSetMute(false);
+            this.localPlay();
+          },
           onError: (err) => {
             if (this.p2pFileBroadcaster === broadcaster) {
               this.showError(`File share failed: ${err.message}`);
@@ -1705,6 +1679,10 @@ export class App extends React.Component<AppProps, AppState> {
   // which is what hls.js reports as the duration. dash.js leaves it at Infinity, so use the end of the seekable range.
   // The controls and seeking math below depend on it being finite.
   getDuration = () => {
+    const relayDuration = this.hlsPublisher?.getDuration?.();
+    if (relayDuration && Number.isFinite(relayDuration) && relayDuration > 0) {
+      return relayDuration;
+    }
     const duration = this.Player().getDuration();
     if (this.state.isLiveStream && duration === Infinity) {
       const seekable = this.Player().getVideoEl()?.seekable;
@@ -1812,6 +1790,10 @@ export class App extends React.Component<AppProps, AppState> {
     }
     let target = time;
     target = Math.max(target, 0);
+    if (this.hlsPublisher?.seekTo) {
+      this.hlsPublisher.seekTo(target);
+      return;
+    }
     this.Player().seekVideo(target);
     const toSend = this.getRoomTSToSet(target);
     this.socket.emit("CMD:seek", toSend);

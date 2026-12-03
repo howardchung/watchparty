@@ -17,6 +17,7 @@ export type P2PControlMessage =
       epoch: number;
       mimeType: string;
       startTime: number;
+      duration?: number;
       size: number;
     }
   | {
@@ -126,18 +127,21 @@ interface CachedFragment {
 export interface P2PFileBroadcasterOptions {
   file: File;
   video: HTMLMediaElement;
+  onLocalReady?: () => void;
   onError?: (err: Error) => void;
 }
 
 /**
  * Demuxes/remuxes (or transcodes when needed) a local File into fragmented MP4
  * using mediabunny + WebCodecs and broadcasts atomic init + media fragments over
- * WebRTC RTCDataChannels to all connected peers, without video.captureStream().
+ * WebRTC RTCDataChannels to all connected peers.
  */
 export class P2PFileBroadcaster {
   private readonly options: P2PFileBroadcasterOptions;
   private peers = new Map<string, PeerState>();
+  private localReceiver: P2PFileReceiver | null = null;
   private input: Input | null = null;
+  private fileDuration: number | undefined = undefined;
   private activeConversion: Conversion | null = null;
   private runAbort: AbortController | null = null;
   private seekTimer: number | undefined = undefined;
@@ -231,6 +235,7 @@ export class P2PFileBroadcaster {
     const initSeg = this.currentInitSegment;
     const mimeType = this.currentMimeType;
     const startTime = this.runStartTime;
+    const duration = this.fileDuration;
     const backlog = this.cachedFragments.filter((f) => f.epoch === epoch);
 
     this.enqueuePeer(peer, async () => {
@@ -241,6 +246,7 @@ export class P2PFileBroadcaster {
           epoch,
           mimeType,
           startTime,
+          duration,
           size: initSeg.byteLength,
         },
         initSeg,
@@ -296,6 +302,17 @@ export class P2PFileBroadcaster {
     this.currentMimeType = mimeType;
     this.currentInitSegment = initSeg;
     this.cachedFragments = [];
+    this.localReceiver?.feedInit(
+      {
+        type: "init",
+        epoch,
+        mimeType,
+        startTime,
+        duration: this.fileDuration,
+        size: initSeg.byteLength,
+      },
+      initSeg,
+    );
     for (const [peerId, peer] of this.peers.entries()) {
       if (peer.dc.readyState === "open") {
         this.catchUpPeer(peerId);
@@ -312,6 +329,15 @@ export class P2PFileBroadcaster {
     if (this.cachedFragments.length > MAX_CACHED_FRAGMENTS) {
       this.cachedFragments.shift();
     }
+    this.localReceiver?.feedFragment(
+      {
+        type: "fragment",
+        epoch,
+        timestamp,
+        size: data.byteLength,
+      },
+      data,
+    );
     for (const peer of this.peers.values()) {
       if (peer.dc.readyState === "open" && peer.initializedEpoch === epoch) {
         this.enqueuePeer(peer, () =>
@@ -331,6 +357,7 @@ export class P2PFileBroadcaster {
   }
 
   private broadcastEos(epoch: number): void {
+    this.localReceiver?.feedEos(epoch);
     const msg = JSON.stringify({ type: "eos", epoch } satisfies P2PControlMessage);
     for (const peer of this.peers.values()) {
       if (peer.dc.readyState === "open" && peer.initializedEpoch === epoch) {
@@ -619,8 +646,24 @@ export class P2PFileBroadcaster {
       formats: mb.ALL_FORMATS,
       source: new mb.BlobSource(this.options.file),
     });
+    try {
+      const dur = await this.input.computeDuration();
+      if (Number.isFinite(dur) && dur > 0) {
+        this.fileDuration = dur;
+      }
+    } catch {
+      // Duration optional
+    }
+    if (this.stopped) {
+      return;
+    }
 
     const v = this.options.video;
+    this.localReceiver = new P2PFileReceiver(
+      v,
+      undefined,
+      this.options.onLocalReady,
+    );
     v.addEventListener("seeking", this.onSeekingBound);
     v.addEventListener("play", this.onPlaybackEventBound);
     v.addEventListener("pause", this.onPlaybackEventBound);
@@ -630,7 +673,7 @@ export class P2PFileBroadcaster {
       SYNC_INTERVAL_MS,
     );
 
-    await this.startRun(v.currentTime || 0);
+    await this.startRun(0);
   }
 
   async stop(): Promise<void> {
@@ -647,6 +690,8 @@ export class P2PFileBroadcaster {
     v.removeEventListener("ratechange", this.onPlaybackEventBound);
 
     await this.cancelCurrentRun();
+    this.localReceiver?.destroy();
+    this.localReceiver = null;
     for (const peer of this.peers.values()) {
       try {
         peer.dc.close();
@@ -668,7 +713,7 @@ export class P2PFileBroadcaster {
  */
 export class P2PFileReceiver {
   private readonly video: HTMLMediaElement;
-  private readonly dc: RTCDataChannel;
+  private readonly dc?: RTCDataChannel;
   private readonly onReady?: () => void;
 
   private mediaSource: MediaSource | null = null;
@@ -686,14 +731,16 @@ export class P2PFileReceiver {
 
   constructor(
     video: HTMLMediaElement,
-    dc: RTCDataChannel,
+    dc?: RTCDataChannel,
     onReady?: () => void,
   ) {
     this.video = video;
     this.dc = dc;
     this.onReady = onReady;
-    this.dc.binaryType = "arraybuffer";
-    this.dc.onmessage = (event) => this.handleMessage(event.data);
+    if (this.dc) {
+      this.dc.binaryType = "arraybuffer";
+      this.dc.onmessage = (event) => this.handleMessage(event.data);
+    }
   }
 
   private handleMessage(data: unknown): void {
@@ -714,19 +761,7 @@ export class P2PFileReceiver {
       } else if (msg.type === "sync") {
         this.applySync(msg);
       } else if (msg.type === "eos") {
-        const eosEpoch = msg.epoch;
-        this.enqueueOp(async () => {
-          if (
-            this.currentEpoch === eosEpoch &&
-            this.mediaSource?.readyState === "open"
-          ) {
-            try {
-              this.mediaSource.endOfStream();
-            } catch {
-              // Ignore if already ended or updating
-            }
-          }
-        });
+        this.feedEos(msg.epoch);
       }
       return;
     }
@@ -748,9 +783,9 @@ export class P2PFileReceiver {
         this.pendingBytes = 0;
 
         if (header.type === "init") {
-          this.handleInit(header, assembled);
+          this.feedInit(header, assembled);
         } else {
-          this.handleFragment(header, assembled);
+          this.feedFragment(header, assembled);
         }
       }
     }
@@ -777,7 +812,7 @@ export class P2PFileReceiver {
     });
   }
 
-  private handleInit(
+  feedInit(
     header: Extract<P2PControlMessage, { type: "init" }>,
     initBytes: Uint8Array,
   ): void {
@@ -806,6 +841,18 @@ export class P2PFileReceiver {
         return;
       }
 
+      if (
+        header.duration &&
+        Number.isFinite(header.duration) &&
+        header.duration > 0
+      ) {
+        try {
+          ms.duration = header.duration;
+        } catch {
+          // Ignore if duration can't be set yet
+        }
+      }
+
       const sb = ms.addSourceBuffer(header.mimeType);
       this.sourceBuffer = sb;
       if (header.startTime > 0) {
@@ -823,7 +870,7 @@ export class P2PFileReceiver {
     });
   }
 
-  private handleFragment(
+  feedFragment(
     header: Extract<P2PControlMessage, { type: "fragment" }>,
     fragBytes: Uint8Array,
   ): void {
@@ -857,6 +904,21 @@ export class P2PFileReceiver {
       }
       sb.appendBuffer(fragBytes as BufferSource);
       await this.waitForUpdateEnd(sb);
+    });
+  }
+
+  feedEos(eosEpoch: number): void {
+    this.enqueueOp(async () => {
+      if (
+        this.currentEpoch === eosEpoch &&
+        this.mediaSource?.readyState === "open"
+      ) {
+        try {
+          this.mediaSource.endOfStream();
+        } catch {
+          // Ignore if already ended or updating
+        }
+      }
     });
   }
 
@@ -897,11 +959,13 @@ export class P2PFileReceiver {
       return;
     }
     this.destroyed = true;
-    this.dc.onmessage = null;
-    try {
-      this.dc.close();
-    } catch {
-      // Ignore close errors
+    if (this.dc) {
+      this.dc.onmessage = null;
+      try {
+        this.dc.close();
+      } catch {
+        // Ignore close errors
+      }
     }
     this.teardownMediaSource();
   }
