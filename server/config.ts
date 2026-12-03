@@ -57,9 +57,9 @@ const defaults = {
   OPENSUBTITLES_KEY: "", // Optional, key to OpenSubtitles API
   CLOUDFLARE_TURN_KEY_ID: "", // Optional, Cloudflare Realtime TURN key ID for ephemeral TURN credentials
   CLOUDFLARE_TURN_API_TOKEN: "", // Optional, Cloudflare Realtime TURN API token
-  CUSTOM_TURN_URL: "turn:5.161.207.54:3478", // Optional, custom TURN server load-balanced 50/50 with Cloudflare TURN (set empty to disable)
-  CUSTOM_TURN_USERNAME: "username",
-  CUSTOM_TURN_CREDENTIAL: "password",
+  CUSTOM_TURN_URL: "", // Optional, custom TURN server URL (e.g. turn:host:3478) load-balanced 50/50 with Cloudflare TURN
+  CUSTOM_TURN_USERNAME: "", // Optional, username for the custom TURN server
+  CUSTOM_TURN_CREDENTIAL: "", // Optional, credential/password for the custom TURN server
 };
 
 export default {
