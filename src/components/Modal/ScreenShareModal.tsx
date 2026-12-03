@@ -46,7 +46,7 @@ export const ScreenShareModal = ({
               Stream your video to each viewer from your device.
             </Table.Td>
             <Table.Td>
-              Stream your video to our HLS relay server, which distributes it to
+              Stream your video to our relay server, which distributes it to
               viewers, reducing bandwidth usage.
             </Table.Td>
           </Table.Tr>
@@ -58,12 +58,12 @@ export const ScreenShareModal = ({
           <Table.Tr>
             <Table.Td>Recommended Max Viewers</Table.Td>
             <Table.Td>5</Table.Td>
-            <Table.Td>Unlimited</Table.Td>
+            <Table.Td>100+</Table.Td>
           </Table.Tr>
           <Table.Tr>
             <Table.Td>Recommended Upload Speed</Table.Td>
             <Table.Td>5 Mbps per viewer</Table.Td>
-            <Table.Td>3 Mbps</Table.Td>
+            <Table.Td>5 Mbps</Table.Td>
           </Table.Tr>
           <Table.Tr>
             <Table.Td></Table.Td>
