@@ -27,6 +27,14 @@ import { resolveShard } from "./utils/resolveShard.ts";
 import { makeRoomName, makeUserName } from "./utils/moniker.ts";
 import { getStats } from "./utils/getStats.ts";
 import { assertPublicUrl, safeFetch } from "./utils/ssrf.ts";
+import { Readable } from "node:stream";
+import {
+  getTwitchMasterPlaylist,
+  isAllowedTwitchProxyHost,
+  isValidTwitchChannel,
+  isValidTwitchVodId,
+  rewriteHlsPlaylist,
+} from "./utils/twitch.ts";
 
 // Last-resort safety net: a stray rejected promise shouldn't take down every room on this shard.
 // Socket handlers are individually guarded in room.ts, this catches anything we missed.
@@ -727,17 +735,57 @@ app.get("/generateName", async (req, res) => {
 });
 
 // Proxy video segments
-// Hostname only: no scheme, port, userinfo or path, so it can't be used to redirect the request elsewhere
-const PROXY_HOST_RE =
-  /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/i;
+// Dynamic Twitch master HLS playlist endpoint (fetches fresh signed tokens on demand for ABR playback)
+app.get("/twitch/:kind/:file", async (req, res) => {
+  const kind = String(req.params.kind);
+  const file = String(req.params.file);
+  if ((kind !== "live" && kind !== "vod") || !file.endsWith(".m3u8")) {
+    res.status(404).end();
+    return;
+  }
+  const id = file.slice(0, -".m3u8".length);
+  if (
+    (kind === "live" && !isValidTwitchChannel(id)) ||
+    (kind === "vod" && !isValidTwitchVodId(id))
+  ) {
+    res.status(400).end();
+    return;
+  }
+  try {
+    const playlist = await getTwitchMasterPlaylist(kind, id);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "no-cache");
+    res.type("application/vnd.apple.mpegurl").send(playlist);
+  } catch (e) {
+    console.warn("[twitch] master playlist failed for %s/%s:", kind, id, e);
+    if (!res.headersSent) {
+      res.status(502).end();
+    }
+  }
+});
+
+// Proxy Twitch HLS playlists and media segments (restricted to Twitch CDN hosts)
+function segmentContentType(pathname: string): string | null {
+  if (pathname.endsWith(".ts")) {
+    return "video/mp2t";
+  }
+  if (pathname.endsWith(".m4s") || pathname.endsWith(".mp4")) {
+    return "video/mp4";
+  }
+  if (pathname.endsWith(".aac")) {
+    return "audio/aac";
+  }
+  return null;
+}
+
 app.get("/proxy/*splat", async (req, res) => {
   redisCount("proxyReqs");
   try {
     const parsed = new URL("http://localhost" + req.url);
     const pathname = parsed.pathname.slice("/proxy".length);
     const host = parsed.searchParams.get("host") ?? "";
-    if (!PROXY_HOST_RE.test(host)) {
-      res.status(400).end();
+    if (!isAllowedTwitchProxyHost(host)) {
+      res.status(403).end();
       return;
     }
     const upstream = new URL("https://" + host + pathname);
@@ -745,45 +793,77 @@ app.get("/proxy/*splat", async (req, res) => {
       res.status(400).end();
       return;
     }
+    // Forward upstream query params, excluding our internal proxy params
+    for (const [key, value] of parsed.searchParams.entries()) {
+      if (key !== "host" && key !== "displayName") {
+        upstream.searchParams.append(key, value);
+      }
+    }
     // Refuse private/loopback addresses (hostnames are re-checked when connecting)
     assertPublicUrl(upstream);
     // Upstream content is untrusted, never let it be interpreted as HTML on our origin
     res.setHeader("X-Content-Type-Options", "nosniff");
-    if (pathname.endsWith("index-dvr.m3u8")) {
-      // VOD
-      // https://d2vjef5jvl6bfs.cloudfront.net/3012391a6c3e84c79ef6_gamesdonequick_41198403369_1681059003/chunked/index-dvr.m3u8
+
+    if (pathname.endsWith(".m3u8")) {
       const resp = await safeFetch(upstream);
+      if (!resp.ok) {
+        res.status(resp.status).end();
+        return;
+      }
       const data = await resp.text();
-      const re2 = /(.*.ts)/g;
-      let repl = String(data).replaceAll(re2, `$1?host=${host}`);
-      // Mark this as a VOD
-      repl += "#EXT-X-ENDLIST";
-      res.type("application/vnd.apple.mpegurl").send(repl);
-    } else if (pathname.endsWith(".m3u8")) {
-      // Stream
-      // https://video-weaver.sea02.hls.ttvnw.net/v1/playlist/<token>.m3u8
-      // Extract the edge URL host and add it to URL so proxy can fetch
-      const resp = await safeFetch(upstream);
-      const data = await resp.text();
-      res.type("application/vnd.apple.mpegurl").send(String(data));
-    } else if (pathname.endsWith(".ts")) {
-      // Segment
-      const resp = await safeFetch(upstream);
-      const data = Buffer.from(await resp.arrayBuffer());
-      res.writeHead(200, {
-        "Content-Type": "application/octet-stream",
-        "Accept-Ranges": "bytes",
-        "Content-Length": data.length,
-        "Transfer-Encoding": "chunked",
+      const isVodPlaylist = pathname.endsWith("index-dvr.m3u8");
+      const rewritten = rewriteHlsPlaylist(data, upstream, {
+        ensureEndlist: isVodPlaylist,
       });
-      res.write(data);
-      res.end();
+      res.setHeader(
+        "Cache-Control",
+        isVodPlaylist ? "public, max-age=10" : "no-cache",
+      );
+      res.type("application/vnd.apple.mpegurl").send(rewritten);
+      return;
+    }
+
+    const contentType = segmentContentType(pathname);
+    if (!contentType) {
+      res.status(404).end();
+      return;
+    }
+
+    const resp = await safeFetch(upstream);
+    if (!resp.ok) {
+      res.status(resp.status).end();
+      return;
+    }
+
+    res.status(200);
+    res.setHeader("Content-Type", contentType);
+    res.setHeader("Cache-Control", "public, max-age=30");
+    const contentLength = resp.headers.get("content-length");
+    if (contentLength && /^\d+$/.test(contentLength)) {
+      res.setHeader("Content-Length", contentLength);
+    }
+
+    if (resp.body) {
+      const stream = Readable.fromWeb(
+        resp.body as unknown as import("node:stream/web").ReadableStream,
+      );
+      res.on("close", () => {
+        if (!res.writableEnded) {
+          stream.destroy();
+        }
+      });
+      stream.on("error", () => {
+        if (!res.headersSent) {
+          res.status(502).end();
+        } else {
+          res.end();
+        }
+      });
+      stream.pipe(res);
     } else {
-      res.status(404);
       res.end();
     }
   } catch (e) {
-    // console.log(e);
     console.log("proxy failed: %s", req.url);
     // Always answer, otherwise the client hangs until it times out
     if (!res.headersSent) {
