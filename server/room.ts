@@ -15,6 +15,7 @@ import {
 import twitch from "twitch-m3u8";
 import { type QueryResult } from "pg";
 import { Docker } from "./vm/docker.ts";
+import { createHlsStream, deleteHlsStream } from "./utils/hlsRelay.ts";
 
 // Stateless pool instance to use for VMs if full management isn't needed
 let stateless: Docker | undefined = undefined;
@@ -68,6 +69,7 @@ export class Room {
   public isChatDisabled: boolean | undefined = undefined;
   public lastUpdateTime: Date = new Date();
   private preventTSUpdate = false;
+  private hlsStreamId: string | undefined = undefined;
   // Not really a queue since there's no ordering, we just retry as long as this is set
   // If we want a real queue then we need external processing of the jobs and a way to update the room from outside
   public vBrowserQueue:
@@ -477,7 +479,15 @@ export class Room {
     }
   };
 
+  private cleanupHlsStream = () => {
+    if (this.hlsStreamId) {
+      deleteHlsStream(this.hlsStreamId);
+      this.hlsStreamId = undefined;
+    }
+  };
+
   public destroy = () => {
+    this.cleanupHlsStream();
     if (this.tsInterval) {
       clearInterval(this.tsInterval);
     }
@@ -588,6 +598,9 @@ export class Room {
   private cmdHost = (socket: Socket | null, data: string) => {
     if (data && data.length > 50000) {
       return;
+    }
+    if (this.hlsStreamId && !data.includes(this.hlsStreamId)) {
+      this.cleanupHlsStream();
     }
     this.video = data;
     this.videoTS = 0;
@@ -1018,7 +1031,7 @@ export class Room {
   };
 
   private joinScreenSharing = (socket: Socket, raw: unknown) => {
-    const data = raw as { file: boolean; mediasoup?: boolean };
+    const data = raw as { file: boolean; relay?: boolean };
     if (!data) {
       return;
     }
@@ -1031,22 +1044,30 @@ export class Room {
       );
       return;
     }
-    let mediasoupSuffix = "";
-    if (data?.mediasoup) {
-      // TODO validate the user has permissions to ask for a mediasoup
-      // TODO set up the room on the remote server rather than letting the remote server create
-      mediasoupSuffix =
-        "@" + config.MEDIASOUP_SERVER + "/" + crypto.randomUUID();
-      redisCount("mediasoupStarts");
+    let relaySuffix = "";
+    if (data?.relay) {
+      if (config.FIREBASE_ADMIN_SDK_CONFIG && !socket.isSub) {
+        socket.emit(
+          "errorMessage",
+          "WatchParty Plus is required to use the relay.",
+        );
+        return;
+      }
+      this.cleanupHlsStream();
+      const { streamId, publishToken } = createHlsStream();
+      this.hlsStreamId = streamId;
+      const shardQuery = config.SHARD
+        ? `?shard=${encodeURIComponent(String(config.SHARD))}`
+        : "";
+      relaySuffix = `@/hls/${streamId}/master.m3u8${shardQuery}`;
+      socket.emit("REC:hlsPublishToken", { streamId, publishToken });
+      redisCount("hlsRelayStarts");
     }
     if (data && data.file) {
-      this.cmdHost(socket, "fileshare://" + socket.clientId + mediasoupSuffix);
+      this.cmdHost(socket, "fileshare://" + socket.clientId + relaySuffix);
       redisCount("fileShareStarts");
     } else {
-      this.cmdHost(
-        socket,
-        "screenshare://" + socket.clientId + mediasoupSuffix,
-      );
+      this.cmdHost(socket, "screenshare://" + socket.clientId + relaySuffix);
       redisCount("screenShareStarts");
     }
     this.io.of(this.roomId).emit("roster", this.getRosterForApp());

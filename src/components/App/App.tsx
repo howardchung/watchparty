@@ -1,4 +1,3 @@
-import type MediasoupClient from "mediasoup-client";
 import React from "react";
 import { Alert, Loader, Menu, Overlay, Select, Title } from "@mantine/core";
 import io, { Socket } from "socket.io-client";
@@ -48,6 +47,10 @@ import {
   isClientTranscodeSupported,
   type AudioTrackInfo,
 } from "../../utils/clientTranscode";
+import {
+  HlsPublisher,
+  isHlsPublishSupported,
+} from "../../utils/hlsPublisher";
 import firebase from "firebase/compat/app";
 import { SubtitleModal } from "../Modal/SubtitleModal";
 import { HTML } from "./HTML";
@@ -277,8 +280,11 @@ export class App extends React.Component<AppProps, AppState> {
     audioTrackId: undefined,
   };
   socket: Socket = null!;
-  mediasoupPubSocket: Socket | null = null;
-  mediasoupSubSocket: Socket | null = null;
+  hlsPublisher: HlsPublisher | null = null;
+  hlsPublishTokens = new Map<string, string>();
+  hlsRelayPlayer: Hls | null = null;
+  hlsRelayUrl: string | null = null;
+  hlsRelayAbortController: AbortController | null = null;
   ytDebounce = true;
   localStreamToPublish?: MediaStream;
   isLocalStreamAFile = false;
@@ -329,6 +335,7 @@ export class App extends React.Component<AppProps, AppState> {
     document.removeEventListener("fullscreenchange", this.onFullScreenChange);
     document.removeEventListener("keydown", this.onKeydown);
     window.clearInterval(this.heartbeat);
+    this.stopHlsRelay();
   }
 
   init = async () => {
@@ -448,6 +455,14 @@ export class App extends React.Component<AppProps, AppState> {
     socket.on("REC:changeController", (data: string) => {
       this.setState({ controller: data });
     });
+    socket.on(
+      "REC:hlsPublishToken",
+      (data: { streamId: string; publishToken: string }) => {
+        if (data?.streamId && data?.publishToken) {
+          this.hlsPublishTokens.set(data.streamId, data.publishToken);
+        }
+      },
+    );
     socket.on("REC:host", async (data: HostState) => {
       let currentMedia = data.video || "";
       if (this.playingScreenShare() && !isScreenShare(currentMedia)) {
@@ -1161,9 +1176,15 @@ export class App extends React.Component<AppProps, AppState> {
   // Shares a file from this device. With convert, the file is first transcoded in this browser using WebCodecs
   // into a format browsers can play (see clientTranscode.ts), then shared the same way as an unconverted file.
   startFileShare = async (
-    useMediaSoup: boolean,
+    useRelay: boolean,
     options?: { convert?: boolean },
   ) => {
+    if (useRelay && !isHlsPublishSupported()) {
+      this.showError(
+        "Your browser doesn't support WebCodecs, which is required for relay streaming.",
+      );
+      return;
+    }
     const files = await openFileSelector();
     if (!files) {
       return;
@@ -1208,12 +1229,18 @@ export class App extends React.Component<AppProps, AppState> {
     if (this.localStreamToPublish) {
       this.socket.emit("CMD:joinScreenShare", {
         file: true,
-        mediasoup: useMediaSoup,
+        relay: useRelay,
       });
     }
   };
 
-  startScreenShare = async (useMediaSoup: boolean) => {
+  startScreenShare = async (useRelay: boolean) => {
+    if (useRelay && !isHlsPublishSupported()) {
+      this.showError(
+        "Your browser doesn't support WebCodecs, which is required for relay streaming.",
+      );
+      return;
+    }
     if (navigator.mediaDevices.getDisplayMedia) {
       const stream = await navigator.mediaDevices.getDisplayMedia({
         //@ts-expect-error
@@ -1231,367 +1258,173 @@ export class App extends React.Component<AppProps, AppState> {
       this.isLocalStreamAFile = false;
       this.socket.emit("CMD:joinScreenShare", {
         file: false,
-        mediasoup: useMediaSoup,
+        relay: useRelay,
       });
     }
   };
 
-  // Share the video to mediasoup
-  publishMediasoup = async (mediasoupURL: string) => {
+  stopHlsRelay = () => {
+    if (this.hlsRelayAbortController) {
+      this.hlsRelayAbortController.abort();
+      this.hlsRelayAbortController = null;
+    }
+    if (this.hlsRelayPlayer) {
+      this.hlsRelayPlayer.destroy();
+      this.hlsRelayPlayer = null;
+    }
+    this.hlsRelayUrl = null;
+    if (this.hlsPublisher) {
+      const pub = this.hlsPublisher;
+      this.hlsPublisher = null;
+      void pub.stop();
+    }
+    this.hlsPublishTokens.clear();
+  };
+
+  // Encode and upload 1-second CMAF HLS segments to WatchParty's Express HLS relay
+  publishHlsRelay = async (hlsPath: string) => {
     const localStream = this.localStreamToPublish;
-    let device: MediasoupClient.types.Device = null as any;
-    let producerTransport: MediasoupClient.types.Transport = null as any;
+    if (!localStream || this.hlsPublisher) {
+      return;
+    }
+    const match = hlsPath.match(/^\/hls\/([^/?]+)\//);
+    const streamId = match?.[1];
+    const publishToken = streamId
+      ? this.hlsPublishTokens.get(streamId)
+      : undefined;
+    if (!streamId || !publishToken) {
+      console.warn("Missing HLS publish token for", hlsPath);
+      return;
+    }
+    const masterUrl = serverPath + hlsPath;
+    const publisher = new HlsPublisher({
+      stream: localStream,
+      masterUrl,
+      publishToken,
+      onError: (err) => {
+        if (this.hlsPublisher === publisher) {
+          this.showError(`Relay stream failed: ${err.message}`);
+          this.stopPublishingLocalStream();
+        }
+      },
+    });
+    this.hlsPublisher = publisher;
 
-    // =========== socket.io ==========
-    const connectSocket = (mediasoupURL: string) => {
-      return new Promise<void>((resolve, reject) => {
-        this.mediasoupPubSocket = io(mediasoupURL, {
-          transports: ["websocket"],
-        });
-
-        const socket = this.mediasoupPubSocket;
-        socket?.on("connect", function () {
-          console.log("PUBLISH: connected to socket.io");
-          resolve();
-        });
-        socket?.on("error", function (err) {
-          console.error("PUBLISH: socket.io ERROR:", err);
-          reject(err);
-        });
-      });
-    };
-
-    const sendRequest = (type: string, data: any) => {
-      return new Promise<any>((resolve, reject) => {
-        const socket = this.mediasoupPubSocket;
-        socket?.emit(type, data, (err: any, response: any) => {
-          if (!err) {
-            // Success response, so pass the mediasoup response to the local Room.
-            resolve(response);
-          } else {
-            reject(err);
-          }
-        });
-      });
-    };
-
-    async function publish() {
-      // --- get transport info ---
-      console.log("PUBLISH: --- createProducerTransport --");
-      const params = await sendRequest("createProducerTransport", {});
-      console.log("PUBLISH: transport params:", params);
-      producerTransport = device.createSendTransport(params);
-      console.log("PUBLISH: createSendTransport:", producerTransport);
-
-      // --- join & start publish --
-      producerTransport.on(
-        "connect",
-        async (
-          {
-            dtlsParameters,
-          }: { dtlsParameters: MediasoupClient.types.DtlsParameters },
-          callback: () => void,
-          errback: (error: Error) => void,
-        ) => {
-          console.log("PUBLISH: --transport connect");
-          sendRequest("connectProducerTransport", {
-            dtlsParameters: dtlsParameters,
-          })
-            .then(callback)
-            .catch(errback);
-        },
-      );
-
-      producerTransport.on(
-        "produce",
-        async (
-          {
-            kind,
-            rtpParameters,
-          }: {
-            kind: string;
-            rtpParameters: MediasoupClient.types.RtpParameters;
-          },
-          callback: ({ id }: { id: string }) => void,
-          errback: (error: Error) => void,
-        ) => {
-          console.log("PUBLISH: --transport produce");
-          try {
-            const { id } = await sendRequest("produce", {
-              transportId: producerTransport.id,
-              kind,
-              rtpParameters,
-            });
-            callback({ id });
-          } catch (err: any) {
-            errback(err);
-          }
-        },
-      );
-
-      // producerTransport.on('connectionstatechange', (state: string) => {
-      //   switch (state) {
-      //     case 'connecting':
-      //       console.log('PUBLISH: connecting');
-      //       break;
-
-      //     case 'connected':
-      //       console.log('PUBLISH: connected');
-      //       break;
-
-      //     case 'failed':
-      //       console.log('PUBLISH: failed');
-      //       producerTransport.close();
-      //       break;
-
-      //     default:
-      //       break;
-      //   }
-      // });
-
-      const videoTrack = localStream?.getVideoTracks()[0];
-      if (videoTrack) {
-        const trackParams = { track: videoTrack };
-        await producerTransport.produce(trackParams);
-      }
-      const audioTrack = localStream?.getAudioTracks()[0];
-      if (audioTrack) {
-        const trackParams = { track: audioTrack };
-        await producerTransport.produce(trackParams);
+    // For screenshare, show a muted local preview directly without re-downloading our own HLS stream
+    if (!this.isLocalStreamAFile) {
+      const leftVideo = this.HTMLInterface.getVideoEl();
+      if (leftVideo) {
+        leftVideo.src = "";
+        leftVideo.srcObject = localStream;
+        leftVideo.muted = true;
+        this.localPlay();
       }
     }
 
-    async function loadDevice(
-      routerRtpCapabilities: MediasoupClient.types.RtpCapabilities,
-    ) {
-      const { Device } = await import("mediasoup-client");
-      device = new Device();
-      await device.load({ routerRtpCapabilities });
+    try {
+      await publisher.start();
+    } catch (err) {
+      console.error("Failed to start HLS relay publisher:", err);
+      if (this.hlsPublisher === publisher) {
+        const message =
+          err instanceof Error ? err.message : "Failed to start relay stream";
+        this.showError(message);
+        this.stopPublishingLocalStream();
+      }
     }
-
-    await connectSocket(mediasoupURL);
-    // --- get capabilities --
-    const data = await sendRequest("getRouterRtpCapabilities", {});
-    console.log("PUBLISH: getRouterRtpCapabilities:", data);
-    await loadDevice(data);
-    await publish();
   };
 
-  // Play the video from MediaSoup
-  subscribeMediasoup = async (mediaSoupURL: string) => {
-    let device: MediasoupClient.types.Device = null as any;
-    let consumerTransport: MediasoupClient.types.Transport = null as any;
-    // =========== socket.io ==========
-
-    const connectSocket = () => {
-      return new Promise<void>((resolve, reject) => {
-        this.mediasoupSubSocket = io(mediaSoupURL, {
-          transports: ["websocket"],
-        });
-        const socket = this.mediasoupSubSocket;
-        socket?.on("connect", function () {
-          console.log("SUBSCRIBE: connected to socket.io");
-          resolve();
-        });
-        socket?.on("error", function (err) {
-          console.error("SUBSCRIBE: socket.io ERROR:", err);
-          reject(err);
-        });
-        socket?.on("newProducer", async function (message) {
-          console.log("SUBSCRIBE: socket.io newProducer:", message);
-          if (consumerTransport) {
-            // start consume
-            if (message.kind === "video") {
-              await consumeAndResume(message.kind);
-            } else if (message.kind === "audio") {
-              await consumeAndResume(message.kind);
-            }
-          }
-        });
-
-        // socket?.on('producerClosed', function (message) {
-        //   console.log('socket.io producerClosed:', message);
-        //   const localId = message.localId;
-        //   const remoteId = message.remoteId;
-        //   const kind = message.kind;
-        //   if (kind === 'video') {
-        //     if (videoConsumer) {
-        //       videoConsumer.close();
-        //       videoConsumer = null;
-        //     }
-        //   } else if (kind === 'audio') {
-        //     if (audioConsumer) {
-        //       audioConsumer.close();
-        //       audioConsumer = null;
-        //     }
-        //   }
-        // });
-      });
-    };
-
-    const sendRequest = (type: string, data: any) => {
-      return new Promise<any>((resolve, reject) => {
-        const socket = this.mediasoupSubSocket;
-        socket?.emit(type, data, (err: Error, response: any) => {
-          if (!err) {
-            // Success response, so pass the mediasoup response to the local Room.
-            resolve(response);
-          } else {
-            reject(err);
-          }
-        });
-      });
-    };
-
-    // =========== media handling ==========
-    const addRemoteTrack = (track: MediaStreamTrack) => {
-      let video = this.HTMLInterface.getVideoEl();
-      if (video.srcObject) {
-        // Track already exists, add it
-        (video.srcObject as MediaStream).addTrack(track);
-      } else {
-        const mediaStream = new MediaStream();
-        mediaStream.addTrack(track);
-        video.srcObject = mediaStream;
-      }
-      this.localPlay();
-    };
-
-    async function consumeAndResume(kind: string) {
-      const consumer = await consume(consumerTransport, kind);
-      if (consumer) {
-        console.log("SUBSCRIBE: -- track exist, consumer ready. kind=" + kind);
-        if (kind === "video") {
-          console.log("SUBSCRIBE: -- resume kind=" + kind);
-          sendRequest("resume", { kind: kind })
-            .then(() => {
-              console.log("SUBSCRIBE: resume OK");
-              return consumer;
-            })
-            .catch((err) => {
-              console.error("SUBSCRIBE: resume ERROR:", err);
-              return consumer;
-            });
-        } else {
-          console.log("SUBSCRIBE: -- do not resume kind=" + kind);
-        }
-      } else {
-        console.log("SUBSCRIBE: -- no consumer yet. kind=" + kind);
-        return null;
-      }
+  // Play a live 1-second-segment HLS relay stream from WatchParty's Express server
+  subscribeHlsRelay = async (hlsPath: string) => {
+    const hlsUrl = serverPath + hlsPath;
+    if (this.hlsRelayUrl === hlsUrl) {
+      return;
+    }
+    if (this.hlsRelayAbortController) {
+      this.hlsRelayAbortController.abort();
+      this.hlsRelayAbortController = null;
+    }
+    if (this.hlsRelayPlayer) {
+      this.hlsRelayPlayer.destroy();
+      this.hlsRelayPlayer = null;
     }
 
-    async function loadDevice(
-      routerRtpCapabilities: MediasoupClient.types.RtpCapabilities,
-    ) {
+    this.hlsRelayUrl = hlsUrl;
+    const abortController = new AbortController();
+    this.hlsRelayAbortController = abortController;
+
+    // Wait for the publisher to upload the first 1s segment and master playlist
+    const deadline = Date.now() + 30_000;
+    let ready = false;
+    while (!abortController.signal.aborted && Date.now() < deadline) {
       try {
-        const { Device } = await import("mediasoup-client");
-        device = new Device();
-        await device.load({ routerRtpCapabilities });
-      } catch (error: any) {
-        if (error.name === "UnsupportedError") {
-          console.error("browser not supported");
-        }
-      }
-    }
-
-    async function consume(
-      transport: MediasoupClient.types.Transport,
-      trackKind: string,
-    ) {
-      console.log("SUBSCRIBE: --start of consume --kind=" + trackKind);
-      const { rtpCapabilities } = device;
-      const data = await sendRequest("consume", {
-        rtpCapabilities: rtpCapabilities,
-        kind: trackKind,
-      }).catch((err) => {
-        console.error("SUBSCRIBE: ERROR:", err);
-      });
-      const { producerId, id, kind, rtpParameters } = data;
-
-      if (producerId) {
-        let codecOptions = {};
-        const consumer = await transport.consume({
-          id,
-          producerId,
-          kind,
-          rtpParameters,
-          //@ts-expect-error
-          codecOptions,
+        const resp = await fetch(hlsUrl, {
+          method: "HEAD",
+          signal: abortController.signal,
         });
-
-        addRemoteTrack(consumer.track);
-        console.log("SUBSCRIBE: --end of consume");
-        return consumer;
-      } else {
-        console.warn("SUBSCRIBE: ---remote producer NOT READY");
-        return null;
+        if (resp.ok) {
+          ready = true;
+          break;
+        }
+      } catch (err) {
+        if (abortController.signal.aborted) {
+          return;
+        }
+        console.warn("Waiting for HLS relay stream:", err);
       }
+      await new Promise((r) => setTimeout(r, 300));
     }
 
-    async function subscribe() {
-      console.log("SUBSCRIBE: ---createConsumerTransport --");
-      const params = await sendRequest("createConsumerTransport", {});
-      console.log("SUBSCRIBE: transport params:", params);
-      consumerTransport = device.createRecvTransport(params);
-      console.log("SUBSCRIBE: createConsumerTransport:", consumerTransport);
-
-      // --- join & start watching
-      consumerTransport.on(
-        "connect",
-        async (
-          {
-            dtlsParameters,
-          }: { dtlsParameters: MediasoupClient.types.DtlsParameters },
-          callback: () => void,
-          errback: (err: Error) => void,
-        ) => {
-          console.log("SUBSCRIBE: ---consumer transport connect");
-          sendRequest("connectConsumerTransport", {
-            dtlsParameters: dtlsParameters,
-          })
-            .then(callback)
-            .catch(errback);
-        },
-      );
-
-      // consumerTransport.on('connectionstatechange', (state: string) => {
-      //   switch (state) {
-      //     case 'connecting':
-      //       console.log('SUBSCRIBE: connecting');
-      //       break;
-
-      //     case 'connected':
-      //       console.log('SUBSCRIBE: connected');
-      //       break;
-
-      //     case 'failed':
-      //       console.log('SUBSCRIBE: failed');
-      //       consumerTransport.close();
-      //       break;
-
-      //     default:
-      //       break;
-      //   }
-      // });
-
-      await consumeAndResume("video");
-      await consumeAndResume("audio");
+    if (
+      !ready ||
+      abortController.signal.aborted ||
+      this.hlsRelayUrl !== hlsUrl
+    ) {
+      return;
     }
 
-    // Clear the srcobject so we load our stream when received
     const leftVideo = this.HTMLInterface.getVideoEl();
+    if (!leftVideo) {
+      return;
+    }
     leftVideo.srcObject = null;
-    await connectSocket();
-    // --- get capabilities --
-    const data = await sendRequest("getRouterRtpCapabilities", {});
-    console.log("getRouterRtpCapabilities:", data);
-    await loadDevice(data);
-    await subscribe();
+
+    if (window.MediaSource) {
+      const Hls = (await import("hls.js")).default;
+      if (abortController.signal.aborted || this.hlsRelayUrl !== hlsUrl) {
+        return;
+      }
+      const hls = new Hls({
+        lowLatencyMode: true,
+        liveSyncDurationCount: 2,
+        liveMaxLatencyDurationCount: 5,
+        maxLiveSyncPlaybackRate: 1.5,
+        backBufferLength: 10,
+      });
+      this.hlsRelayPlayer = hls;
+      let networkRetries = 0;
+      hls.on(Hls.Events.ERROR, (_event, data) => {
+        if (!data.fatal || this.hlsRelayPlayer !== hls) {
+          return;
+        }
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRetries < 5) {
+          networkRetries += 1;
+          hls.startLoad();
+        } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+          hls.recoverMediaError();
+        }
+      });
+      hls.loadSource(hlsUrl);
+      hls.attachMedia(leftVideo);
+    } else {
+      leftVideo.src = hlsUrl;
+    }
+    this.localPlay();
   };
 
   stopPublishingLocalStream = async () => {
     this.stopConvert();
+    this.stopHlsRelay();
     if (this.localStreamToPublish) {
       this.socket.emit("CMD:leaveScreenShare");
       // We don't actually need to unmute if it's a fileshare but this is fine
@@ -1611,14 +1444,6 @@ export class App extends React.Component<AppProps, AppState> {
     });
     this.publisherConns = {};
     this.isLocalStreamAFile = false;
-    if (this.mediasoupPubSocket) {
-      this.mediasoupPubSocket.close();
-      this.mediasoupPubSocket = null;
-    }
-    if (this.mediasoupSubSocket) {
-      this.mediasoupSubSocket.close();
-      this.mediasoupSubSocket = null;
-    }
   };
 
   setupRTCConnections = async () => {
@@ -1638,14 +1463,13 @@ export class App extends React.Component<AppProps, AppState> {
         prefix = "fileshare://";
       }
       const unprefixed = this.state.roomMedia.replace(prefix, "");
-      const mediasoupURL = unprefixed.split("@")[1];
-      if (sharer?.id === selfId && this.mediasoupPubSocket == null) {
-        await this.publishMediasoup(mediasoupURL);
-      }
-      // If we're not sharing a file, also start watching
-      // avoid duplicate watching if the socket already exists
-      if (!this.isLocalStreamAFile && this.mediasoupSubSocket == null) {
-        await this.subscribeMediasoup(mediasoupURL);
+      const hlsPath = unprefixed.split("@")[1];
+      if (sharer?.id === selfId) {
+        if (!this.hlsPublisher && this.localStreamToPublish) {
+          await this.publishHlsRelay(hlsPath);
+        }
+      } else if (!this.isLocalStreamAFile) {
+        await this.subscribeHlsRelay(hlsPath);
       }
       return;
     }
