@@ -16,6 +16,30 @@ export const DEFAULT_ICE_SERVERS: IceServer[] = [
   { urls: "stun:stun.l.google.com:19302" },
 ];
 
+function getCustomTurnServer(): IceServer | null {
+  const url = config.CUSTOM_TURN_URL?.trim();
+  if (!url) {
+    return null;
+  }
+  const server: IceServer = { urls: url };
+  if (config.CUSTOM_TURN_USERNAME) {
+    server.username = config.CUSTOM_TURN_USERNAME;
+  }
+  if (config.CUSTOM_TURN_CREDENTIAL) {
+    server.credential = config.CUSTOM_TURN_CREDENTIAL;
+  }
+  return server;
+}
+
+function buildCustomIceServers(customTurn: IceServer | null): IceServersResponse {
+  return {
+    iceServers: customTurn
+      ? [...DEFAULT_ICE_SERVERS, customTurn]
+      : DEFAULT_ICE_SERVERS,
+    expiresAt: Date.now() + SERVER_CACHE_MS,
+  };
+}
+
 const TURN_TTL_SECONDS = 24 * 60 * 60; // 24 hours
 const SERVER_CACHE_MS = 60 * 60 * 1000; // Refresh cached credentials hourly so every client gets >=23h validity
 
@@ -62,11 +86,15 @@ export async function fetchCloudflareIceServers(
 export async function getIceServers(): Promise<IceServersResponse> {
   const keyId = config.CLOUDFLARE_TURN_KEY_ID;
   const apiToken = config.CLOUDFLARE_TURN_API_TOKEN;
+  const customTurn = getCustomTurnServer();
+
   if (!keyId || !apiToken) {
-    return {
-      iceServers: DEFAULT_ICE_SERVERS,
-      expiresAt: Date.now() + SERVER_CACHE_MS,
-    };
+    return buildCustomIceServers(customTurn);
+  }
+
+  // Load-balance 50/50 between Cloudflare TURN and our custom TURN server when both are configured
+  if (customTurn && Math.random() < 0.5) {
+    return buildCustomIceServers(customTurn);
   }
 
   const now = Date.now();
@@ -87,12 +115,14 @@ export async function getIceServers(): Promise<IceServersResponse> {
     })
     .catch((err) => {
       console.warn("[iceServers] Failed to fetch Cloudflare TURN creds:", err);
-      // Reuse still-valid cached credentials if available, otherwise fall back to STUN
+      // Reuse still-valid cached credentials if available, otherwise fall back to custom TURN / STUN
       if (cached && Date.now() < cached.response.expiresAt - 60_000) {
         return cached.response;
       }
       return {
-        iceServers: DEFAULT_ICE_SERVERS,
+        iceServers: customTurn
+          ? [...DEFAULT_ICE_SERVERS, customTurn]
+          : DEFAULT_ICE_SERVERS,
         expiresAt: Date.now() + 60_000,
       };
     })
