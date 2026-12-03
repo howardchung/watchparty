@@ -2009,6 +2009,9 @@ export class App extends React.Component<AppProps, AppState> {
 
   render() {
     const sharer = this.state.participants.find((p) => p.isScreenShare);
+    const isSharingLocally = Boolean(
+      this.localStreamToPublish || this.localFileToPublish,
+    );
     const playlist = this.state.playlist;
     const controls = (
       <Controls
@@ -2210,16 +2213,7 @@ export class App extends React.Component<AppProps, AppState> {
                       />
                     </div>
                     <div className={styles.mobileStack}>
-                      {this.localStreamToPublish && (
-                        <Button
-                          color="red"
-                          onClick={this.stopPublishingLocalStream}
-                          leftSection={<IconX />}
-                        >
-                          Stop Share
-                        </Button>
-                      )}
-                      {!this.localStreamToPublish &&
+                      {!isSharingLocally &&
                         !sharer &&
                         !this.playingVBrowser() && (
                           <Button
@@ -2236,7 +2230,7 @@ export class App extends React.Component<AppProps, AppState> {
                             Screenshare
                           </Button>
                         )}
-                      {!this.localStreamToPublish &&
+                      {!isSharingLocally &&
                         !sharer &&
                         !this.playingVBrowser() && (
                           <Button
@@ -2360,7 +2354,7 @@ export class App extends React.Component<AppProps, AppState> {
                           )}
                         </>
                       )}
-                      {!this.localStreamToPublish &&
+                      {!isSharingLocally &&
                         !sharer &&
                         !this.playingVBrowser() && (
                           <Button
