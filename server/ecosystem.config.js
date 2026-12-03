@@ -1,13 +1,14 @@
 export const apps = [
-  // {
-  //   name: 'server',
-  //   script: './server/server.ts',
-  //   log_date_format: 'YYYY-MM-DD HH:mm:ss Z',
-  //   interpreter: 'node',
-  //   env: {
-  //     PORT: 80,
-  //   },
-  // },
+  {
+    name: "shardProxy",
+    script: "./server/shardProxy.ts",
+    log_date_format: "YYYY-MM-DD HH:mm:ss Z",
+    interpreter: "node",
+    env: {
+      PORT: 80,
+      SHARD_TARGETS: "1=127.0.0.1:3001,2=127.0.0.1:3002",
+    },
+  },
   {
     name: "shard1",
     script: "./server/server.ts",
