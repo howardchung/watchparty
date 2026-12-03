@@ -3,7 +3,7 @@ import { Alert, Loader, Menu, Overlay, Select, Title } from "@mantine/core";
 import io, { Socket } from "socket.io-client";
 import {
   formatSpeed,
-  iceServers,
+  getIceServers,
   isMobile,
   serverPath,
   testAutoplay,
@@ -1493,6 +1493,11 @@ export class App extends React.Component<AppProps, AppState> {
       return;
     }
 
+    const rtcIceServers = await getIceServers();
+    if (!this.playingScreenShare() && !this.playingFileShare()) {
+      return;
+    }
+
     // We're the sharer, create a connection to each other member
     if (sharer?.id === selfId) {
       const useDataChannelFile = Boolean(
@@ -1546,7 +1551,7 @@ export class App extends React.Component<AppProps, AppState> {
         }
         if (!this.publisherConns[id]) {
           // Set up the RTCPeerConnection for sharing media to each member
-          const pc = new RTCPeerConnection({ iceServers: iceServers() });
+          const pc = new RTCPeerConnection({ iceServers: rtcIceServers });
           this.publisherConns[id] = pc;
           pc.onicecandidate = (event) => {
             // We generated an ICE candidate, send it to peer
@@ -1577,7 +1582,7 @@ export class App extends React.Component<AppProps, AppState> {
     // If screensharing, sharer also does this
     // If filesharing, sharer does not do this since we use leftVideo
     if (sharer && !this.consumerConn && !this.isLocalStreamAFile) {
-      const pc = new RTCPeerConnection({ iceServers: iceServers() });
+      const pc = new RTCPeerConnection({ iceServers: rtcIceServers });
       this.consumerConn = pc;
       pc.onicecandidate = (event) => {
         // We generated an ICE candidate, send it to sharer

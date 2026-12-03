@@ -28,6 +28,7 @@ import { makeRoomName, makeUserName } from "./utils/moniker.ts";
 import { getStats } from "./utils/getStats.ts";
 import { getHlsFile, putHlsFile } from "./utils/hlsRelay.ts";
 import { attachVBrowserGateway } from "./utils/vbrowserGateway.ts";
+import { getIceServers } from "./utils/iceServers.ts";
 
 // Last-resort safety net: a stray rejected promise shouldn't take down every room on this shard.
 // Socket handlers are individually guarded in room.ts, this catches anything we missed.
@@ -138,6 +139,12 @@ app.use(express.raw({ type: "text/plain", limit: 1000000 }));
 
 app.get("/ping", (_req, res) => {
   res.json("pong");
+});
+
+app.get("/iceServers", async (_req, res) => {
+  const result = await getIceServers();
+  res.setHeader("Cache-Control", "no-store");
+  res.json(result);
 });
 
 // Data's already compressed so go before the compression middleware

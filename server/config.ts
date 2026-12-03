@@ -55,6 +55,8 @@ const defaults = {
   DISCORD_ADMIN_BOT_SUB_ROLE_ID: "722202622345609246", // Optional, ID of subscriber role
   VBROWSER_ADMIN_KEY: "", // Optional, the key to hit admin endpoints on the vbrowser
   OPENSUBTITLES_KEY: "", // Optional, key to OpenSubtitles API
+  CLOUDFLARE_TURN_KEY_ID: "", // Optional, Cloudflare Realtime TURN key ID for ephemeral TURN credentials
+  CLOUDFLARE_TURN_API_TOKEN: "", // Optional, Cloudflare Realtime TURN API token
 };
 
 export default {
