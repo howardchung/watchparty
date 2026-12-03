@@ -833,6 +833,11 @@ export class Room {
   };
 
   private seekVideo = (socket: Socket, data: unknown) => {
+    // Only the sharer has accurate timestamps during a screen/file share
+    const sharerId = this.getSharerId();
+    if (sharerId && socket.clientId !== sharerId) {
+      return;
+    }
     // Must be a real number: Number(null), Number("") etc. would silently become 0, and
     // NaN/Infinity serialize to null and break clients
     if (typeof data !== "number" || !Number.isFinite(data)) {

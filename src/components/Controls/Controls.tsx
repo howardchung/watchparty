@@ -30,6 +30,7 @@ interface ControlsProps {
   disabled?: boolean;
   leaderTime?: number;
   isPauseDisabled?: boolean;
+  isSeekDisabled?: boolean;
   playbackRate: number;
   roomPlaybackRate: number;
   isYouTube: boolean;
@@ -104,6 +105,7 @@ export const Controls = (props: ControlsProps) => {
     currentTime,
     leaderTime,
     isPauseDisabled,
+    isSeekDisabled,
     disabled,
     subtitled,
     paused,
@@ -197,7 +199,7 @@ export const Controls = (props: ControlsProps) => {
       <Progress.Root
         radius="0px"
         onClick={(e: any) => {
-          if (!disabled) {
+          if (!disabled && !isSeekDisabled) {
             // Read the time from the click event
             if (e) {
               const rect = e.target.getBoundingClientRect();
@@ -222,7 +224,7 @@ export const Controls = (props: ControlsProps) => {
           position: "relative",
           minWidth: "50px",
           overflow: "visible",
-          cursor: "pointer",
+          cursor: disabled || isSeekDisabled ? "default" : "pointer",
         }}
       >
         <Progress.Section
@@ -249,7 +251,7 @@ export const Controls = (props: ControlsProps) => {
               }}
             ></div>
           } */}
-        {getLength() < Infinity && showTimestamp && (
+        {!disabled && !isSeekDisabled && getLength() < Infinity && showTimestamp && (
           <Badge
             style={{
               position: "absolute",

@@ -1225,6 +1225,7 @@ export class App extends React.Component<AppProps, AppState> {
     } else {
       leftVideo.src = URL.createObjectURL(file);
     }
+    this.localSetMute(false);
     leftVideo.play();
     this.isLocalStreamAFile = true;
     if (useRelay) {
@@ -1335,13 +1336,13 @@ export class App extends React.Component<AppProps, AppState> {
           });
     this.hlsPublisher = publisher;
 
-    // For screenshare, show a muted local preview directly without re-downloading our own HLS stream
+    // For screenshare, show a local preview directly without re-downloading our own HLS stream
+    // (localPlay() auto-mutes screenshare hosts and refreshes the mute control UI)
     if (!this.isLocalStreamAFile && localStream) {
       const leftVideo = this.HTMLInterface.getVideoEl();
       if (leftVideo) {
         leftVideo.src = "";
         leftVideo.srcObject = localStream;
-        leftVideo.muted = true;
         this.localPlay();
       }
     }
@@ -1626,6 +1627,14 @@ export class App extends React.Component<AppProps, AppState> {
     return this.playingScreenShare() || this.playingVBrowser();
   };
 
+  isSeekDisabled = () => {
+    if (this.playingScreenShare() || this.playingFileShare()) {
+      const sharer = this.state.participants.find((p) => p.isScreenShare);
+      return sharer?.id !== getOrCreateClientId();
+    }
+    return false;
+  };
+
   // The duration of the media. For a live stream this is the live edge on the same timeline as the current time,
   // which is what hls.js reports as the duration. dash.js leaves it at Infinity, so use the end of the seekable range.
   // The controls and seeking math below depend on it being finite.
@@ -1732,6 +1741,9 @@ export class App extends React.Component<AppProps, AppState> {
   };
 
   roomSeek = (time: number) => {
+    if (!this.haveLock() || this.isSeekDisabled()) {
+      return;
+    }
     let target = time;
     target = Math.max(target, 0);
     this.Player().seekVideo(target);
@@ -1974,6 +1986,7 @@ export class App extends React.Component<AppProps, AppState> {
         disabled={!this.haveLock()}
         leaderTime={this.hasDuration() ? this.getLeaderTime() : undefined}
         isPauseDisabled={this.isPauseDisabled()}
+        isSeekDisabled={this.isSeekDisabled()}
         playbackRate={this.Player().getPlaybackRate()}
         isYouTube={this.usingYoutube()}
         timeRanges={this.Player().getTimeRanges()}
