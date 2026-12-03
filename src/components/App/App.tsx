@@ -1395,13 +1395,26 @@ export class App extends React.Component<AppProps, AppState> {
       if (abortController.signal.aborted || this.hlsRelayUrl !== hlsUrl) {
         return;
       }
-      const hls = new Hls({
-        lowLatencyMode: true,
-        liveSyncDurationCount: 2,
-        liveMaxLatencyDurationCount: 5,
-        maxLiveSyncPlaybackRate: 1.5,
-        backBufferLength: 10,
-      });
+      const isFileRelay = this.state.roomMedia.startsWith("fileshare://");
+      const hls = new Hls(
+        isFileRelay
+          ? {
+              // HlsFilePublisher intentionally buffers ahead of the playhead, so never
+              // let hls.js speed up playbackRate or jump forward to chase the live edge.
+              lowLatencyMode: false,
+              liveSyncDurationCount: 2,
+              liveMaxLatencyDurationCount: Infinity,
+              maxLiveSyncPlaybackRate: 1,
+              backBufferLength: 30,
+            }
+          : {
+              lowLatencyMode: true,
+              liveSyncDurationCount: 2,
+              liveMaxLatencyDurationCount: 5,
+              maxLiveSyncPlaybackRate: 1.5,
+              backBufferLength: 10,
+            },
+      );
       this.hlsRelayPlayer = hls;
       let networkRetries = 0;
       hls.on(Hls.Events.ERROR, (_event, data) => {
