@@ -11,10 +11,9 @@ import {
   getYoutubeVideoID,
   isYouTube,
 } from "./utils/youtube.ts";
-//@ts-expect-error
-import twitch from "twitch-m3u8";
 import { type QueryResult } from "pg";
 import { Docker } from "./vm/docker.ts";
+import { getTwitchMasterPlaylist, parseTwitchUrl } from "./utils/twitch.ts";
 
 // Stateless pool instance to use for VMs if full management isn't needed
 let stateless: Docker | undefined = undefined;
@@ -585,12 +584,16 @@ export class Room {
     }
   };
 
-  private cmdHost = (socket: Socket | null, data: string) => {
+  private cmdHost = (
+    socket: Socket | null,
+    data: string,
+    startTime = 0,
+  ) => {
     if (data && data.length > 50000) {
       return;
     }
     this.video = data;
-    this.videoTS = 0;
+    this.videoTS = startTime;
     this.paused = false;
     this.subtitle = "";
     this.loop = false;
@@ -661,37 +664,34 @@ export class Room {
     if (config.STREAM_PATH && data?.startsWith(config.STREAM_PATH)) {
       redisCount("streamStarts");
     }
-    if (
-      data?.startsWith("https://www.twitch.tv") ||
-      data?.startsWith("https://twitch.tv")
-    ) {
+    let startTime = 0;
+    const twitchTarget = parseTwitchUrl(data);
+    if (twitchTarget) {
+      const id =
+        twitchTarget.kind === "live"
+          ? twitchTarget.channel
+          : twitchTarget.vodId;
       try {
-        // Extract m3u8 data
-        // Note this won't work directly since Twitch will reject requests from the wrong origin--need to proxy the m3u8 playlist
-        const channel = data.split("/").slice(-1)[0];
-        const isStream = isNaN(Number(channel));
-        let streams = [];
-        if (isStream) {
-          streams = await twitch.getStream(channel);
-        } else {
-          streams = await twitch.getVod(channel);
-        }
-        // console.log(streams);
-        const target =
-          streams.find((str: any) => str.quality.includes("(source)")) ||
-          streams[0];
-        const parsed = new URL(target?.url);
-        const newUrl = new URL(config.TWITCH_PROXY_PATH);
-        newUrl.pathname = "/proxy" + parsed.pathname;
-        newUrl.searchParams.set("host", parsed.host);
-        newUrl.searchParams.set("displayName", data);
-        newUrl.search = newUrl.searchParams.toString();
-        data = newUrl.toString();
+        // Validate availability and warm the short-lived master playlist cache
+        await getTwitchMasterPlaylist(twitchTarget.kind, id);
       } catch (e) {
-        console.warn(e);
+        console.warn("[twitch] failed to load %s:", data, e);
+        socket.emit(
+          "errorMessage",
+          e instanceof Error ? e.message : "Could not load Twitch stream",
+        );
+        return;
+      }
+      const proxyBase = config.TWITCH_PROXY_PATH
+        ? config.TWITCH_PROXY_PATH.replace(/\/$/, "")
+        : "";
+      const params = new URLSearchParams({ displayName: data });
+      data = `${proxyBase}/twitch/${twitchTarget.kind}/${encodeURIComponent(id)}.m3u8?${params.toString()}`;
+      if (twitchTarget.kind === "vod" && twitchTarget.startSeconds) {
+        startTime = twitchTarget.startSeconds;
       }
     }
-    this.cmdHost(socket, data);
+    this.cmdHost(socket, data, startTime);
   };
 
   private playlistNext = (raw: unknown) => {

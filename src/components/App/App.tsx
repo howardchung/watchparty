@@ -531,7 +531,9 @@ export class App extends React.Component<AppProps, AppState> {
             );
             return;
           }
-          const src = data.video;
+          const src = data.video?.startsWith("/twitch/")
+            ? serverPath + data.video
+            : data.video;
           const time = data.videoTS;
           if (isMagnet(src)) {
             // WebTorrent
@@ -1746,7 +1748,11 @@ export class App extends React.Component<AppProps, AppState> {
 
   hasDuration = () => {
     // Youtube, link, or magnet, etc. Has a defined runtime (not WebRTC)
-    return isHttp(this.state.roomMedia) || isMagnet(this.state.roomMedia);
+    return (
+      isHttp(this.state.roomMedia) ||
+      isMagnet(this.state.roomMedia) ||
+      this.state.roomMedia.startsWith("/twitch/")
+    );
   };
 
   playingScreenShare = () => {
@@ -2044,11 +2050,17 @@ export class App extends React.Component<AppProps, AppState> {
         (index != null ? ` (file ${index})` : "")
       );
     }
-    if (input.includes("/proxy")) {
-      const urlParsed = new URLSearchParams(input);
-      const displayName = urlParsed.get("displayName");
-      if (displayName) {
-        return displayName;
+    if (input.includes("/proxy") || input.includes("/twitch/")) {
+      try {
+        const displayName = new URL(
+          input,
+          window.location.origin,
+        ).searchParams.get("displayName");
+        if (displayName) {
+          return displayName;
+        }
+      } catch {
+        // Ignore malformed URLs
       }
     }
     return input;
