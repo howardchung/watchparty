@@ -27,6 +27,7 @@ import { resolveShard } from "./utils/resolveShard.ts";
 import { makeRoomName, makeUserName } from "./utils/moniker.ts";
 import { getStats } from "./utils/getStats.ts";
 import { assertPublicUrl, safeFetch } from "./utils/ssrf.ts";
+import { getHlsFile, putHlsFile } from "./utils/hlsRelay.ts";
 
 // Last-resort safety net: a stray rejected promise shouldn't take down every room on this shard.
 // Socket handlers are individually guarded in room.ts, this catches anything we missed.
@@ -150,6 +151,51 @@ app.get("/subtitle/:hash", async (req, res) => {
   res.setHeader("Content-Security-Policy", "sandbox; default-src 'none'");
   res.setHeader("Content-Encoding", "gzip");
   res.end(buf);
+});
+
+// Live HLS relay endpoints (binary segments are already compressed, so register before compression())
+const hlsRawBody = express.raw({ type: "*/*", limit: "10mb" });
+app.put("/hls/:streamId/:filename", hlsRawBody, (req, res) => {
+  const auth = req.headers.authorization ?? "";
+  const token = auth.startsWith("Bearer ") ? auth.slice("Bearer ".length) : "";
+  const contentType =
+    typeof req.headers["content-type"] === "string"
+      ? req.headers["content-type"].split(";")[0].trim()
+      : undefined;
+  const result = putHlsFile(
+    String(req.params.streamId),
+    String(req.params.filename),
+    token,
+    req.body,
+    contentType,
+  );
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  res.status(204).end();
+});
+
+app.get("/hls/:streamId/:filename", (req, res) => {
+  const shard = config.SHARD ? String(config.SHARD) : undefined;
+  const file = getHlsFile(
+    String(req.params.streamId),
+    String(req.params.filename),
+    shard,
+  );
+  if (!file) {
+    res.status(404).end("not found");
+    return;
+  }
+  res.setHeader("Content-Type", file.contentType);
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader(
+    "Cache-Control",
+    file.isPlaylist
+      ? "no-cache, no-store, must-revalidate"
+      : "public, max-age=60, immutable",
+  );
+  res.end(file.data);
 });
 
 app.use(compression());

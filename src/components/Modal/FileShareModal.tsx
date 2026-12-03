@@ -3,11 +3,12 @@ import { Modal, Button, Table, Checkbox } from "@mantine/core";
 import { SubscribeButton } from "../SubscribeButton/SubscribeButton";
 import { MetadataContext } from "../../MetadataContext";
 import { isClientTranscodeSupported } from "../../utils/clientTranscode";
+import { isHlsPublishSupported } from "../../utils/hlsPublisher";
 
 export const FileShareModal = (props: {
   closeModal: () => void;
   startFileShare: (
-    useMediaSoup: boolean,
+    useRelay: boolean,
     options?: { convert?: boolean },
   ) => void;
 }) => {
@@ -15,6 +16,7 @@ export const FileShareModal = (props: {
   const { closeModal } = props;
   const [convert, setConvert] = useState(false);
   const canConvert = isClientTranscodeSupported();
+  const canRelay = isHlsPublishSupported();
   const subscribeButton = <SubscribeButton />;
   return (
     <Modal
@@ -41,19 +43,19 @@ export const FileShareModal = (props: {
               Stream your video to each viewer from your device.
             </Table.Td>
             <Table.Td>
-              Stream your video to our relay server, which sends it to each
-              viewer, reducing bandwidth usage.
+              Stream your video to our relay server, which distributes it to
+              viewers, reducing bandwidth usage.
             </Table.Td>
           </Table.Tr>
           <Table.Tr>
             <Table.Td>Latency</Table.Td>
             <Table.Td>{`<1s`}</Table.Td>
-            <Table.Td>{`<1s`}</Table.Td>
+            <Table.Td>{`~3s`}</Table.Td>
           </Table.Tr>
           <Table.Tr>
             <Table.Td>Recommended Max Viewers</Table.Td>
             <Table.Td>5</Table.Td>
-            <Table.Td>20</Table.Td>
+            <Table.Td>100+</Table.Td>
           </Table.Tr>
           <Table.Tr>
             <Table.Td>Recommended Upload Speed</Table.Td>
@@ -76,6 +78,7 @@ export const FileShareModal = (props: {
               {context.isSubscriber ? (
                 <Button
                   color="orange"
+                  disabled={!canRelay}
                   onClick={() => {
                     props.startFileShare(true, { convert });
                     props.closeModal();
