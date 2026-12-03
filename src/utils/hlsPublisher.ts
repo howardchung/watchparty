@@ -2,7 +2,7 @@ import type { Conversion, Input, Output } from "mediabunny";
 
 export const HLS_SEGMENT_DURATION_SECONDS = 1;
 const HLS_PLAYLIST_WINDOW = 6;
-const FILE_LOOKAHEAD_SECONDS = 5;
+const FILE_LOOKAHEAD_SECONDS = 8;
 const MAX_VIDEO_HEIGHT = 1080;
 const VIDEO_BITRATE = 2_500_000;
 const AUDIO_BITRATE = 128_000;
@@ -278,6 +278,7 @@ export class HlsFilePublisher implements RelayPublisher {
   private maxMediaSequenceSeen = 0;
   private runStartTime = 0;
   private videoTimeAtRunStart = 0;
+  private maxSegmentDuration = HLS_SEGMENT_DURATION_SECONDS;
 
   constructor(options: HlsFilePublisherOptions) {
     this.options = options;
@@ -322,12 +323,34 @@ export class HlsFilePublisher implements RelayPublisher {
     text: string,
     epoch: number,
     seqOffset: number,
+    seenSegments: Set<string>,
+    onNewSegmentDuration: (duration: number) => void,
   ): string {
+    const lines = text.split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      const match = /^#EXTINF:([0-9.]+),/.exec(lines[i]);
+      if (match) {
+        const dur = Number(match[1]);
+        const uri = lines[i + 1]?.trim();
+        if (Number.isFinite(dur) && dur > 0) {
+          this.maxSegmentDuration = Math.max(this.maxSegmentDuration, dur);
+          if (uri && !seenSegments.has(uri)) {
+            seenSegments.add(uri);
+            onNewSegmentDuration(dur);
+          }
+        }
+      }
+    }
     let out = text.replace(/#EXT-X-MEDIA-SEQUENCE:(\d+)/, (_m, seqStr) => {
       const adjusted = Number(seqStr) + seqOffset;
       this.maxMediaSequenceSeen = Math.max(this.maxMediaSequenceSeen, adjusted);
       return `#EXT-X-MEDIA-SEQUENCE:${adjusted}`;
     });
+    const targetDuration = Math.ceil(this.maxSegmentDuration);
+    out = out.replace(
+      /#EXT-X-TARGETDURATION:\d+/,
+      `#EXT-X-TARGETDURATION:${targetDuration}`,
+    );
     if (epoch > 1) {
       out = out.replace("#EXTINF:", "#EXT-X-DISCONTINUITY\n#EXTINF:");
     }
@@ -389,35 +412,73 @@ export class HlsFilePublisher implements RelayPublisher {
     if (!primaryVideo) {
       throw new Error("No video track found in this file.");
     }
-    const { width, height } = computeTargetDimensions(
-      primaryVideo.displayWidth,
-      primaryVideo.displayHeight,
-    );
-    const videoQuality = new mb.Quality({ bitrate: VIDEO_BITRATE });
-    const videoCodec = await mb.getFirstEncodableVideoCodec(
-      ["avc", "vp9", "av1"],
-      {
+    const primaryAudio = await this.input.getPrimaryAudioTrack();
+    if (
+      primaryAudio &&
+      (primaryAudio.codec === "ac3" || primaryAudio.codec === "eac3")
+    ) {
+      await ensureAc3Decoder();
+    }
+
+    // Stream-copy (remux) whenever the track is already CMAF/MSE-compatible;
+    // preserve source keyframe intervals and only transcode unsupported codecs.
+    const canCopyVideo =
+      primaryVideo.codec === "avc" ||
+      primaryVideo.codec === "vp9" ||
+      primaryVideo.codec === "av1";
+    let videoOpts: Record<string, unknown> = {};
+    if (!canCopyVideo) {
+      const { width, height } = computeTargetDimensions(
+        primaryVideo.displayWidth,
+        primaryVideo.displayHeight,
+      );
+      const videoQuality = new mb.Quality({ bitrate: VIDEO_BITRATE });
+      const videoCodec = await mb.getFirstEncodableVideoCodec(
+        ["avc", "vp9", "av1"],
+        {
+          width,
+          height,
+          quality: videoQuality,
+        },
+      );
+      if (!videoCodec) {
+        throw new Error("No supported video encoder found for HLS relay.");
+      }
+      videoOpts = {
+        codec: videoCodec,
+        quality: videoQuality,
         width,
         height,
-        quality: videoQuality,
-      },
-    );
-    if (!videoCodec) {
-      throw new Error("No supported video encoder found for HLS relay.");
+        fit: "contain",
+      };
     }
 
-    const primaryAudio = await this.input.getPrimaryAudioTrack();
-    const audioQuality = new mb.Quality({ bitrate: AUDIO_BITRATE });
-    let audioCodec: "aac" | "opus" | null = null;
-    if (primaryAudio && typeof AudioEncoder !== "undefined") {
-      audioCodec = (await mb.getFirstEncodableAudioCodec(["aac", "opus"], {
-        numberOfChannels: Math.min(2, primaryAudio.numberOfChannels || 2),
-        sampleRate: primaryAudio.sampleRate || 48000,
-        quality: audioQuality,
-      })) as "aac" | "opus" | null;
+    let audioOpts: Record<string, unknown> = { discard: true };
+    if (primaryAudio) {
+      const canCopyAudio =
+        (primaryAudio.codec === "aac" || primaryAudio.codec === "opus") &&
+        (primaryAudio.numberOfChannels ?? 2) <= 2;
+      if (canCopyAudio) {
+        audioOpts = {};
+      } else if (typeof AudioEncoder !== "undefined") {
+        const audioQuality = new mb.Quality({ bitrate: AUDIO_BITRATE });
+        const audioCodec = await mb.getFirstEncodableAudioCodec(["aac", "opus"], {
+          numberOfChannels: Math.min(2, primaryAudio.numberOfChannels || 2),
+          sampleRate: primaryAudio.sampleRate || 48000,
+          quality: audioQuality,
+        });
+        if (audioCodec) {
+          audioOpts = {
+            codec: audioCodec,
+            quality: audioQuality,
+            numberOfChannels: Math.min(2, primaryAudio.numberOfChannels || 2),
+          };
+        }
+      }
     }
 
-    let uploadedSegmentCount = 0;
+    const seenSegments = new Set<string>();
+    const publishedDurationByPlaylist = new Map<string, number>();
 
     const uploadFile = async (
       filePath: string,
@@ -432,10 +493,11 @@ export class HlsFilePublisher implements RelayPublisher {
         cleanName.endsWith(".m4s") && !cleanName.startsWith("init-");
 
       if (isMediaSegment) {
-        uploadedSegmentCount += 1;
-        const runElapsedTarget =
-          uploadedSegmentCount * HLS_SEGMENT_DURATION_SECONDS;
-        await this.waitForPlayhead(runElapsedTarget, signal);
+        const segMatch = /^segment-e\d+-(\d+)-/.exec(cleanName);
+        const playlistKey = segMatch ? segMatch[1] : "1";
+        const publishedDuration =
+          publishedDurationByPlaylist.get(playlistKey) ?? 0;
+        await this.waitForPlayhead(publishedDuration, signal);
         if (this.stopped || signal.aborted) {
           return;
         }
@@ -443,11 +505,20 @@ export class HlsFilePublisher implements RelayPublisher {
 
       let body: BodyInit = buffer;
       if (cleanName.endsWith(".m3u8") && cleanName !== "master.m3u8") {
+        const plMatch = /(\d+)\.m3u8$/.exec(cleanName);
+        const playlistKey = plMatch ? plMatch[1] : "1";
         const text = new TextDecoder().decode(buffer);
         const adjusted = this.rewriteDiscontinuityPlaylist(
           text,
           epoch,
           seqOffset,
+          seenSegments,
+          (dur) => {
+            publishedDurationByPlaylist.set(
+              playlistKey,
+              (publishedDurationByPlaylist.get(playlistKey) ?? 0) + dur,
+            );
+          },
         );
         body = new TextEncoder().encode(adjusted);
       }
@@ -497,26 +568,9 @@ export class HlsFilePublisher implements RelayPublisher {
       output,
       tracks: "primary",
       trim: this.runStartTime > 0 ? { start: this.runStartTime } : undefined,
-      video: {
-        codec: videoCodec,
-        quality: videoQuality,
-        keyFrameInterval: HLS_SEGMENT_DURATION_SECONDS,
-        width,
-        height,
-        fit: "contain",
-      },
-      audio: primaryAudio
-        ? primaryAudio.codec === "aac" &&
-          (primaryAudio.numberOfChannels ?? 2) <= 2
-          ? {}
-          : audioCodec
-            ? {
-                codec: audioCodec,
-                quality: audioQuality,
-                numberOfChannels: Math.min(2, primaryAudio.numberOfChannels || 2),
-              }
-            : { discard: true }
-        : { discard: true },
+      video: videoOpts,
+      audio: audioOpts,
+      showWarnings: false,
     });
 
     if (!conversion.isValid) {
@@ -548,17 +602,6 @@ export class HlsFilePublisher implements RelayPublisher {
   }
 
   async start(): Promise<void> {
-    if (!isHlsPublishSupported()) {
-      throw new Error(
-        "Your browser doesn't support WebCodecs, which is required for HLS relay publishing.",
-      );
-    }
-
-    await ensureAc3Decoder();
-    if (this.stopped) {
-      return;
-    }
-
     const mb = await import("mediabunny");
     if (this.stopped) {
       return;
