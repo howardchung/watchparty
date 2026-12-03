@@ -67,6 +67,92 @@ function parseMasterUrl(masterUrl: string): {
   };
 }
 
+const UPLOAD_RETRY_DELAYS_MS = [400, 800, 1500, 2000, 2000, 2000];
+
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) {
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve) => {
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      window.clearTimeout(timer);
+      resolve();
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function toUint8Array(body: ArrayBuffer | Uint8Array): Uint8Array {
+  return body instanceof Uint8Array ? body : new Uint8Array(body);
+}
+
+/**
+ * Uploads HLS files with retry on transient server-restart errors (502/503/504/network).
+ */
+function createResilientHlsUploader(opts: {
+  baseDir: string;
+  query: string;
+  publishToken: string;
+  signal: AbortSignal;
+  isStopped: () => boolean;
+  onAuthLost: () => Promise<void>;
+}) {
+  return async (
+    cleanName: string,
+    rawBody: ArrayBuffer | Uint8Array,
+    mimeType: string,
+  ): Promise<void> => {
+    const body = toUint8Array(rawBody);
+    const uploadUrl = `${opts.baseDir}/${encodeURIComponent(cleanName)}${opts.query}`;
+    for (let attempt = 0; attempt <= UPLOAD_RETRY_DELAYS_MS.length; attempt++) {
+      if (opts.isStopped() || opts.signal.aborted) {
+        return;
+      }
+      try {
+        const resp = await fetch(uploadUrl, {
+          method: "PUT",
+          headers: {
+            Authorization: `Bearer ${opts.publishToken}`,
+            "Content-Type": mimeType,
+          },
+          body: body as BodyInit,
+          signal: opts.signal,
+        });
+        if (resp.ok) {
+          return;
+        }
+        if (resp.status === 404 || resp.status === 403) {
+          await opts.onAuthLost();
+          return;
+        }
+        const isTransient =
+          resp.status === 502 || resp.status === 503 || resp.status === 504;
+        if (!isTransient || attempt === UPLOAD_RETRY_DELAYS_MS.length) {
+          throw new Error(
+            `HLS relay upload failed for ${cleanName}: HTTP ${resp.status}`,
+          );
+        }
+      } catch (err) {
+        if (
+          opts.isStopped() ||
+          opts.signal.aborted ||
+          (err instanceof DOMException && err.name === "AbortError")
+        ) {
+          return;
+        }
+        if (attempt === UPLOAD_RETRY_DELAYS_MS.length) {
+          throw err;
+        }
+      }
+      await sleepAbortable(UPLOAD_RETRY_DELAYS_MS[attempt], opts.signal);
+    }
+  };
+}
+
 export interface HlsPublisherOptions {
   stream: MediaStream;
   masterUrl: string;
@@ -144,6 +230,15 @@ export class HlsPublisher implements RelayPublisher {
       })) as "aac" | "opus" | null;
     }
 
+    const sendFile = createResilientHlsUploader({
+      baseDir,
+      query,
+      publishToken,
+      signal,
+      isStopped: () => this.stopped,
+      onAuthLost: () => this.stop(),
+    });
+
     const uploadFile = async (
       filePath: string,
       buffer: ArrayBuffer,
@@ -153,26 +248,7 @@ export class HlsPublisher implements RelayPublisher {
         return;
       }
       const cleanName = filePath.replace(/^\.?\//, "");
-      const uploadUrl = `${baseDir}/${encodeURIComponent(cleanName)}${query}`;
-      const resp = await fetch(uploadUrl, {
-        method: "PUT",
-        headers: {
-          Authorization: `Bearer ${publishToken}`,
-          "Content-Type": mimeType,
-        },
-        body: buffer,
-        signal,
-      });
-      if (!resp.ok) {
-        if (resp.status === 404 || resp.status === 403) {
-          // Stream was ended on the server
-          await this.stop();
-          return;
-        }
-        throw new Error(
-          `HLS relay upload failed for ${cleanName}: HTTP ${resp.status}`,
-        );
-      }
+      await sendFile(cleanName, buffer, mimeType);
     };
 
     const target = new mb.PathedTarget(
@@ -479,6 +555,14 @@ export class HlsFilePublisher implements RelayPublisher {
 
     const seenSegments = new Set<string>();
     const publishedDurationByPlaylist = new Map<string, number>();
+    const sendFile = createResilientHlsUploader({
+      baseDir,
+      query,
+      publishToken,
+      signal,
+      isStopped: () => this.stopped,
+      onAuthLost: () => this.stop(),
+    });
 
     const uploadFile = async (
       filePath: string,
@@ -503,7 +587,7 @@ export class HlsFilePublisher implements RelayPublisher {
         }
       }
 
-      let body: BodyInit = buffer;
+      let body: ArrayBuffer | Uint8Array = buffer;
       if (cleanName.endsWith(".m3u8") && cleanName !== "master.m3u8") {
         const plMatch = /(\d+)\.m3u8$/.exec(cleanName);
         const playlistKey = plMatch ? plMatch[1] : "1";
@@ -523,25 +607,7 @@ export class HlsFilePublisher implements RelayPublisher {
         body = new TextEncoder().encode(adjusted);
       }
 
-      const uploadUrl = `${baseDir}/${encodeURIComponent(cleanName)}${query}`;
-      const resp = await fetch(uploadUrl, {
-        method: "PUT",
-        headers: {
-          Authorization: `Bearer ${publishToken}`,
-          "Content-Type": mimeType,
-        },
-        body,
-        signal,
-      });
-      if (!resp.ok) {
-        if (resp.status === 404 || resp.status === 403) {
-          await this.stop();
-          return;
-        }
-        throw new Error(
-          `HLS relay upload failed for ${cleanName}: HTTP ${resp.status}`,
-        );
-      }
+      await sendFile(cleanName, body, mimeType);
     };
 
     const output = new mb.Output({

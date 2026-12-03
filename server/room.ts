@@ -420,6 +420,7 @@ export class Room {
       creator: this.creator,
       playlist: this.playlist,
       loop: this.loop,
+      hlsStreamId: this.hlsStreamId,
     });
   };
 
@@ -427,6 +428,9 @@ export class Room {
     const roomObj = JSON.parse(roomData);
     this.video = roomObj.video;
     this.videoTS = roomObj.videoTS;
+    if (roomObj.hlsStreamId) {
+      this.hlsStreamId = roomObj.hlsStreamId;
+    }
     if (roomObj.subtitle) {
       this.subtitle = roomObj.subtitle;
     }

@@ -1,28 +1,18 @@
 import crypto from "node:crypto";
+import { redis } from "./redis.ts";
 
-const MAX_SEGMENTS_PER_STREAM = 12;
 const MAX_FILE_BYTES = 10 * 1024 * 1024; // 10 MiB per segment/playlist
-const MAX_STREAM_BYTES = 25 * 1024 * 1024; // 25 MiB per active stream
-const STREAM_IDLE_TTL_MS = 60 * 1000; // Clean up streams with no uploads for 60s
-const SWEEP_INTERVAL_MS = 15 * 1000;
+const REDIS_TOKEN_PREFIX = "hls:token:";
+const REDIS_FILE_PREFIX = "hls:file:";
+const TOKEN_TTL_SECONDS = 120; // Sliding TTL refreshed on uploads
+const SEGMENT_TTL_SECONDS = 60; // Auto-evict old media segments
+const STICKY_TTL_SECONDS = 12 * 60 * 60; // 12h for tiny master.m3u8 & init-*.m4s
+
+// Fallback in-memory store when Redis is not configured (e.g. local dev)
+const memTokens = new Map<string, string>();
+const memFiles = new Map<string, { data: Buffer; expiresAt: number }>();
 
 const ALLOWED_FILENAME_RE = /^[a-zA-Z0-9._-]+\.(m3u8|m4s|mp4|ts)$/;
-
-interface StoredFile {
-  data: Buffer;
-  contentType: string;
-}
-
-interface HlsStream {
-  publishToken: string;
-  createdAt: number;
-  lastUpdated: number;
-  files: Map<string, StoredFile>;
-  segmentOrder: string[];
-  totalBytes: number;
-}
-
-const streams = new Map<string, HlsStream>();
 
 function isValidFilename(filename: string): boolean {
   return (
@@ -36,8 +26,8 @@ function isPlaylistFile(filename: string): boolean {
   return filename.endsWith(".m3u8");
 }
 
-function isInitSegment(filename: string): boolean {
-  return filename.startsWith("init-");
+function isStickyFile(filename: string): boolean {
+  return filename === "master.m3u8" || filename.startsWith("init-");
 }
 
 function defaultContentType(filename: string): string {
@@ -82,51 +72,47 @@ export function rewritePlaylistForShard(content: string, shard: string): string 
     .join("\n");
 }
 
+function fileKey(streamId: string, filename: string): string {
+  return `${REDIS_FILE_PREFIX}${streamId}:${filename}`;
+}
+
 export function createHlsStream(): { streamId: string; publishToken: string } {
   const streamId = crypto.randomUUID();
   const publishToken = crypto.randomBytes(24).toString("hex");
-  const now = Date.now();
-  streams.set(streamId, {
-    publishToken,
-    createdAt: now,
-    lastUpdated: now,
-    files: new Map(),
-    segmentOrder: [],
-    totalBytes: 0,
-  });
+  if (redis) {
+    void redis
+      .set(REDIS_TOKEN_PREFIX + streamId, publishToken, "EX", TOKEN_TTL_SECONDS)
+      .catch(() => {});
+  } else {
+    memTokens.set(streamId, publishToken);
+  }
   return { streamId, publishToken };
 }
 
 export function deleteHlsStream(streamId: string): void {
-  streams.delete(streamId);
-}
-
-export function hasHlsStream(streamId: string): boolean {
-  return streams.has(streamId);
-}
-
-export function getActiveHlsStreamCount(): number {
-  return streams.size;
+  if (redis) {
+    void redis.del(REDIS_TOKEN_PREFIX + streamId).catch(() => {});
+  } else {
+    memTokens.delete(streamId);
+    const prefix = `${REDIS_FILE_PREFIX}${streamId}:`;
+    for (const key of memFiles.keys()) {
+      if (key.startsWith(prefix)) {
+        memFiles.delete(key);
+      }
+    }
+  }
 }
 
 export type PutHlsFileResult =
   | { ok: true }
   | { ok: false; status: number; error: string };
 
-export function putHlsFile(
+export async function putHlsFile(
   streamId: string,
   filename: string,
   token: string,
   data: Buffer,
-  contentType?: string,
-): PutHlsFileResult {
-  const stream = streams.get(streamId);
-  if (!stream) {
-    return { ok: false, status: 404, error: "stream not found" };
-  }
-  if (!token || !tokensEqual(token, stream.publishToken)) {
-    return { ok: false, status: 403, error: "invalid publish token" };
-  }
+): Promise<PutHlsFileResult> {
   if (!isValidFilename(filename)) {
     return { ok: false, status: 400, error: "invalid filename" };
   }
@@ -137,84 +123,69 @@ export function putHlsFile(
     return { ok: false, status: 413, error: "file too large" };
   }
 
-  const prev = stream.files.get(filename);
-  if (prev) {
-    stream.totalBytes -= prev.data.length;
+  const storedToken = redis
+    ? await redis.get(REDIS_TOKEN_PREFIX + streamId)
+    : (memTokens.get(streamId) ?? null);
+  if (!storedToken) {
+    return { ok: false, status: 404, error: "stream not found" };
+  }
+  if (!token || !tokensEqual(token, storedToken)) {
+    return { ok: false, status: 403, error: "invalid publish token" };
   }
 
-  stream.files.set(filename, {
-    data,
-    contentType: contentType || defaultContentType(filename),
-  });
-  stream.totalBytes += data.length;
-  stream.lastUpdated = Date.now();
+  const ttlSeconds = isStickyFile(filename)
+    ? STICKY_TTL_SECONDS
+    : SEGMENT_TTL_SECONDS;
+  const key = fileKey(streamId, filename);
 
-  if (!isPlaylistFile(filename) && !isInitSegment(filename)) {
-    if (!prev) {
-      stream.segmentOrder.push(filename);
-    }
-    while (
-      stream.segmentOrder.length > MAX_SEGMENTS_PER_STREAM ||
-      (stream.totalBytes > MAX_STREAM_BYTES && stream.segmentOrder.length > 1)
-    ) {
-      const oldest = stream.segmentOrder.shift();
-      if (oldest) {
-        const evicted = stream.files.get(oldest);
-        if (evicted) {
-          stream.totalBytes -= evicted.data.length;
-          stream.files.delete(oldest);
-        }
-      }
-    }
+  if (redis) {
+    const pipeline = redis.pipeline();
+    pipeline.set(key, data, "EX", ttlSeconds);
+    pipeline.expire(REDIS_TOKEN_PREFIX + streamId, TOKEN_TTL_SECONDS);
+    await pipeline.exec();
+  } else {
+    memFiles.set(key, { data, expiresAt: Date.now() + ttlSeconds * 1000 });
   }
 
   return { ok: true };
 }
 
-export function getHlsFile(
+export async function getHlsFile(
   streamId: string,
   filename: string,
   shard?: string,
-): { data: Buffer; contentType: string; isPlaylist: boolean } | null {
+): Promise<{ data: Buffer; contentType: string; isPlaylist: boolean } | null> {
   if (!isValidFilename(filename)) {
     return null;
   }
-  const stream = streams.get(streamId);
-  if (!stream) {
+  const key = fileKey(streamId, filename);
+  let data: Buffer | null = null;
+  if (redis) {
+    data = await redis.getBuffer(key);
+  } else {
+    const entry = memFiles.get(key);
+    if (entry && entry.expiresAt > Date.now()) {
+      data = entry.data;
+    } else if (entry) {
+      memFiles.delete(key);
+    }
+  }
+  if (!data) {
     return null;
   }
-  const file = stream.files.get(filename);
-  if (!file) {
-    return null;
-  }
+  const contentType = defaultContentType(filename);
   const playlist = isPlaylistFile(filename);
   if (playlist && shard) {
-    const rewritten = rewritePlaylistForShard(file.data.toString("utf8"), shard);
+    const rewritten = rewritePlaylistForShard(data.toString("utf8"), shard);
     return {
       data: Buffer.from(rewritten, "utf8"),
-      contentType: file.contentType,
+      contentType,
       isPlaylist: true,
     };
   }
   return {
-    data: file.data,
-    contentType: file.contentType,
+    data,
+    contentType,
     isPlaylist: playlist,
   };
 }
-
-export function sweepIdleHlsStreams(now = Date.now()): number {
-  let removed = 0;
-  for (const [streamId, stream] of streams.entries()) {
-    if (now - stream.lastUpdated > STREAM_IDLE_TTL_MS) {
-      streams.delete(streamId);
-      removed += 1;
-    }
-  }
-  return removed;
-}
-
-const sweepTimer = setInterval(() => {
-  sweepIdleHlsStreams();
-}, SWEEP_INTERVAL_MS);
-sweepTimer.unref();

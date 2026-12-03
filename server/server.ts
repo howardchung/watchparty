@@ -170,19 +170,14 @@ app.get("/subtitle/:hash", async (req, res) => {
 
 // Live HLS relay endpoints (binary segments are already compressed, so register before compression())
 const hlsRawBody = express.raw({ type: "*/*", limit: "10mb" });
-app.put("/hls/:streamId/:filename", hlsRawBody, (req, res) => {
+app.put("/hls/:streamId/:filename", hlsRawBody, async (req, res) => {
   const auth = req.headers.authorization ?? "";
   const token = auth.startsWith("Bearer ") ? auth.slice("Bearer ".length) : "";
-  const contentType =
-    typeof req.headers["content-type"] === "string"
-      ? req.headers["content-type"].split(";")[0].trim()
-      : undefined;
-  const result = putHlsFile(
+  const result = await putHlsFile(
     String(req.params.streamId),
     String(req.params.filename),
     token,
     req.body,
-    contentType,
   );
   if (!result.ok) {
     res.status(result.status).json({ error: result.error });
@@ -191,9 +186,9 @@ app.put("/hls/:streamId/:filename", hlsRawBody, (req, res) => {
   res.status(204).end();
 });
 
-app.get("/hls/:streamId/:filename", (req, res) => {
+app.get("/hls/:streamId/:filename", async (req, res) => {
   const shard = config.SHARD ? String(config.SHARD) : undefined;
-  const file = getHlsFile(
+  const file = await getHlsFile(
     String(req.params.streamId),
     String(req.params.filename),
     shard,
