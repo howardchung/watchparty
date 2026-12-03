@@ -24,21 +24,18 @@ function createVMManager(poolConfig: PoolConfig): VMManager {
     config.SCW_SECRET_KEY &&
     config.SCW_ORGANIZATION_ID &&
     config.SCW_IMAGE &&
-    config.SCW_GATEWAY &&
     poolConfig.provider === "Scaleway"
   ) {
     vmManager = new Scaleway(poolConfig);
   } else if (
     config.HETZNER_TOKEN &&
     config.HETZNER_IMAGE &&
-    config.HETZNER_GATEWAY &&
     poolConfig.provider === "Hetzner"
   ) {
     vmManager = new Hetzner(poolConfig);
   } else if (
     config.DO_TOKEN &&
     config.DO_IMAGE &&
-    config.DO_GATEWAY &&
     poolConfig.provider === "DO"
   ) {
     vmManager = new DigitalOcean(poolConfig);

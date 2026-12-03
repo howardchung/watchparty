@@ -4,7 +4,6 @@ import { VMManager, type VM } from "./base.ts";
 const SCW_SECRET_KEY = config.SCW_SECRET_KEY;
 const SCW_ORGANIZATION_ID = config.SCW_ORGANIZATION_ID;
 const region = "nl-ams-1"; //fr-par-1
-const gatewayHost = config.SCW_GATEWAY;
 
 export class Scaleway extends VMManager {
   size = "DEV1-S"; // DEV1-S, DEV1-M, DEV1-L, GP1-XS
@@ -201,12 +200,10 @@ export class Scaleway extends VMManager {
   };
 
   mapServerObject = (server: any): VM => {
-    // const ip = server.private_ip;
     const ip = server.public_ip?.address;
     return {
       id: server.id,
-      // The gateway handles SSL termination and proxies to the private IP
-      host: ip ? `${gatewayHost}/?ip=${ip}` : "",
+      host: ip || "",
       provider: this.id,
       large: this.isLarge,
       region: this.region,

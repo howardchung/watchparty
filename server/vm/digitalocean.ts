@@ -3,7 +3,6 @@ import { VMManager, type VM } from "./base.ts";
 
 const DO_TOKEN = config.DO_TOKEN;
 const region = "sfo3";
-const gatewayHost = config.DO_GATEWAY;
 const sshKeys = config.DO_SSH_KEYS.split(",");
 
 export class DigitalOcean extends VMManager {
@@ -168,16 +167,12 @@ export class DigitalOcean extends VMManager {
   };
 
   mapServerObject = (server: any): VM => {
-    // const ip = server.networks.v4.find(
-    //   (network: any) => network.type === 'private',
-    // )?.ip_address;
     const ip = server.networks.v4.find(
       (network: any) => network.type === "public",
     )?.ip_address;
     return {
       id: server.id?.toString(),
-      // The gateway handles SSL termination and proxies to the private IP
-      host: ip ? `${gatewayHost}/?ip=${ip}` : "",
+      host: ip || "",
       provider: this.id,
       large: this.isLarge,
       region: this.region,

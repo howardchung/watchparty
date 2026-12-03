@@ -15,6 +15,7 @@ import {
 import twitch from "twitch-m3u8";
 import { type QueryResult } from "pg";
 import { Docker } from "./vm/docker.ts";
+import { getVBrowserProxyPath } from "./utils/vbrowserGateway.ts";
 
 // Stateless pool instance to use for VMs if full management isn't needed
 let stateless: Docker | undefined = undefined;
@@ -1246,7 +1247,10 @@ export class Room {
           // Also clears the queue, which ends the loop
           this.cmdHost(
             null,
-            "vbrowser://" + this.vBrowser.pass + "@" + this.vBrowser.host,
+            "vbrowser://" +
+              this.vBrowser.pass +
+              "@" +
+              getVBrowserProxyPath(this.roomId),
           );
         }
         await new Promise((resolve) => setTimeout(resolve, 1000));

@@ -20,17 +20,14 @@ const defaults = {
   VM_POOL_RAMP_UP_HOURS: "", // Comma separated start/end UTC hours of the ramp up period
   VBROWSER_TAG: "", // Optional, tag to put on VBrowser VM instances
   DO_TOKEN: "", // Optional, for DigitalOcean VMs
-  DO_GATEWAY: "", // Gateway handling SSL termination
   DO_IMAGE: "", // ID of DigitalOcean snapshot image to use for vbrowser
   DO_SSH_KEYS: "", // IDs of DigitalOcean SSH keys to access vbrowsers
   HETZNER_TOKEN: "", // Optional, for Hetzner VMs
-  HETZNER_GATEWAY: "", // Gateway handling SSL termination
   HETZNER_SSH_KEYS: "", // IDs of Hetzner SSH keys to access vbrowsers
   HETZNER_IMAGE: "", // ID of Hetzner snapshot image to use for vbrowser
   VM_MANAGER_CONFIG: "", // Comma-separated list of the pools of VMs to run (provider:size:region:minSize:limitSize:hostname), e.g. Docker:large:US:0:1:localhost,Docker:standard:US:0:1:localhost
   SCW_SECRET_KEY: "", // Optional, for Scaleway VMs
   SCW_ORGANIZATION_ID: "", // Optional, for Scaleway VMs
-  SCW_GATEWAY: "", // Gateway handling SSL termination
   SCW_IMAGE: "", // ID of Scaleway snapshot image to use for vbrowser
   DOCKER_VM_HOST: "localhost", // Optional, for Docker VMs
   DOCKER_VM_HOST_SSH_USER: "root", // Optional, username for Docker host
