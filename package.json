@@ -71,7 +71,7 @@
     "socket.io-client": "^4.8.1",
     "srt-webvtt": "^2.0.0",
     "typescript": "^7.0.2",
-    "vite": "^7.2.7",
+    "vite": "^8.4.1",
     "webtorrent": "^3.0.21"
   },
   "browserslist": {
