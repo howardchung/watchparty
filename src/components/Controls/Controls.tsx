@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { Badge, Button, Menu, Progress, Slider } from "@mantine/core";
+import { Badge, Button, Menu, Progress, Slider, Tooltip } from "@mantine/core";
 import { formatTimestamp, softWhite } from "../../utils/utils";
 import styles from "./Controls.module.css";
 import { MetadataContext } from "../../MetadataContext";
@@ -11,6 +11,7 @@ import {
   IconCheck,
   IconRepeat,
   IconBadgeCc,
+  IconCpu,
   IconHeadphones,
   IconVolumeOff,
   IconVolume,
@@ -53,6 +54,9 @@ interface ControlsProps {
   audioTracks?: AudioTrackInfo[];
   audioTrackId?: number;
   localSetAudioTrack?: (id: number) => void;
+  showConvert?: boolean;
+  convertEnabled?: boolean;
+  localSetConvert?: (enabled: boolean) => void;
 }
 
 export const Controls = (props: ControlsProps) => {
@@ -385,6 +389,23 @@ export const Controls = (props: ControlsProps) => {
             ))}
           </Menu.Dropdown>
         </Menu>
+      )}
+      {props.showConvert && (
+        <Tooltip
+          multiline
+          w={260}
+          label={
+            props.convertEnabled
+              ? "Local convert is ON (click to disable). Uses CPU/GPU to convert this link before playback."
+              : "Local convert is OFF (click to enable). Use if video or audio won't play, or to switch audio tracks."
+          }
+        >
+          <IconCpu
+            onClick={() => props.localSetConvert?.(!props.convertEnabled)}
+            className={` ${styles.action}`}
+            color={props.convertEnabled ? "green" : softWhite}
+          />
+        </Tooltip>
       )}
       <IconTheater
         onClick={() => localFullScreen(false)}

@@ -72,7 +72,6 @@ import {
   Badge,
   TextInput,
   Button,
-  Switch,
   Tooltip,
 } from "@mantine/core";
 import {
@@ -2052,6 +2051,11 @@ export class App extends React.Component<AppProps, AppState> {
         audioTracks={this.state.audioTracks}
         audioTrackId={this.state.audioTrackId}
         localSetAudioTrack={this.localSetAudioTrack}
+        showConvert={
+          isClientTranscodeSupported() && isDirectVideoUrl(this.state.roomMedia)
+        }
+        convertEnabled={this.state.convertEnabled}
+        localSetConvert={this.setConvertEnabled}
       />
     );
     return (
@@ -2451,23 +2455,6 @@ export class App extends React.Component<AppProps, AppState> {
                           )}
                         </Menu.Dropdown>
                       </Menu>
-                      {isClientTranscodeSupported() && (
-                        <Tooltip
-                          multiline
-                          w={280}
-                          refProp="rootRef"
-                          label="Use CPU/GPU to convert content before playback (only with links, use if video or audio doesn't play, or to choose between audio tracks)"
-                        >
-                          <Switch
-                            label="Convert"
-                            checked={this.state.convertEnabled}
-                            onChange={(e) =>
-                              this.setConvertEnabled(e.currentTarget.checked)
-                            }
-                            style={{ flexShrink: 0, alignSelf: "center" }}
-                          />
-                        </Tooltip>
-                      )}
                     </div>
                   </React.Fragment>
                 )}

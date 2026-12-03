@@ -43,6 +43,7 @@ http {
 
   server {
     listen 80;
+    client_max_body_size 10m;
     location / {
       proxy_pass http://$pool;
       proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
