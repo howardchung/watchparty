@@ -1,6 +1,7 @@
 import config from "../config.ts";
 import { redis, redisCount } from "../utils/redis.ts";
 import { postgres as pg } from "../utils/postgres.ts";
+import { vmRequestText } from "../utils/vbrowserGateway.ts";
 import type { PoolConfig, PoolRegion } from "./utils.ts";
 import type { Client } from "pg";
 
@@ -243,30 +244,12 @@ export abstract class VMManager {
     await this.terminateVM(vmid);
   };
 
-  private buildVMHttpUrl = (host: string, pathname: string) => {
-    const useHttps =
-      this.id === "Docker" &&
-      config.NODE_ENV === "development" &&
-      Boolean(config.SSL_KEY_FILE && config.SSL_CRT_FILE);
-    const proto = useHttps ? "https" : "http";
-    return `${proto}://${host}${pathname}`;
-  };
-
   checkVMReady = async (host: string) => {
-    const url = this.buildVMHttpUrl(host, "/health");
     try {
-      // const out = execSync(`curl -i -L -v --ipv4 '${host}'`);
-      // if (!out.toString().startsWith('OK') && !out.toString().startsWith('404 page not found')) {
-      //   throw new Error('mismatched response from health');
-      // }
-      const resp = await fetch(url, {
-        method: "GET",
-        signal: AbortSignal.timeout(1000),
+      const data = await vmRequestText(host, "/health", {
+        provider: this.id,
+        timeoutMs: 1000,
       });
-      if (!resp.ok) {
-        throw new Error(`HTTP ${resp.status}`);
-      }
-      const data = await resp.text();
       // Check to make sure the VM was recently rebooted (we could also check on the password to ensure reset)
       const timeSinceBoot = Date.now() / 1000 - Number(data);
       // console.log(timeSinceBoot);
@@ -498,19 +481,11 @@ export abstract class VMManager {
           );
         }
         if (ready) {
-          const passUrl = this.buildVMHttpUrl(
+          const pass = await vmRequestText(
             vm.host,
             `/password?key=${encodeURIComponent(config.VBROWSER_ADMIN_KEY)}`,
+            { provider: this.id, timeoutMs: 1000 },
           );
-          // console.log(passUrl);
-          const resp2 = await fetch(passUrl, {
-            method: "GET",
-            signal: AbortSignal.timeout(1000),
-          });
-          if (!resp2.ok) {
-            throw new Error(`HTTP ${resp2.status}`);
-          }
-          const pass = await resp2.text();
           // password is a uuid so it should never match the previous value, if it does we probably didn't reset properly
           const { rows } = await postgres.query(
             `UPDATE vbrowser SET state = 'available', pass = $2 WHERE id = $1 AND pass IS DISTINCT FROM $2`,
