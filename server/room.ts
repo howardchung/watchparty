@@ -988,18 +988,25 @@ export class Room {
     const match = this.roster.find((user) => user.id === socket.clientId);
     if (match) {
       match.isVideoChat = false;
+      match.isMuted = false;
+      match.isVideoMuted = false;
     }
     this.io.of(this.roomId).emit("roster", this.getRosterForApp());
   };
 
   private setUserMute = (socket: Socket, raw: unknown) => {
-    const data = raw as { isMuted: boolean };
+    const data = raw as { isMuted?: boolean; isVideoMuted?: boolean };
     if (!data) {
       return;
     }
     const match = this.roster.find((user) => user.id === socket.clientId);
     if (match) {
-      match.isMuted = data.isMuted;
+      if (typeof data.isMuted === "boolean") {
+        match.isMuted = data.isMuted;
+      }
+      if (typeof data.isVideoMuted === "boolean") {
+        match.isVideoMuted = data.isVideoMuted;
+      }
     }
     this.io.of(this.roomId).emit("roster", this.getRosterForApp());
   };
