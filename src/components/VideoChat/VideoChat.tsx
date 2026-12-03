@@ -374,20 +374,22 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
     const pc = new RTCPeerConnection({ iceServers });
     videoPCs[id] = pc;
 
-    const currentStream = window.watchparty.ourStream;
-    const audioTrack = currentStream.getAudioTracks()[0] ?? null;
-    const videoTrack = currentStream.getVideoTracks()[0] ?? null;
+    if (isOfferer) {
+      const currentStream = window.watchparty.ourStream;
+      const audioTrack = currentStream.getAudioTracks()[0] ?? null;
+      const videoTrack = currentStream.getVideoTracks()[0] ?? null;
 
-    pc.addTransceiver(audioTrack ?? "audio", {
-      direction: "sendrecv",
-      streams: [currentStream],
-    });
-    const videoTransceiver = pc.addTransceiver(videoTrack ?? "video", {
-      direction: "sendrecv",
-      streams: [currentStream],
-    });
-    if (videoTrack) {
-      void this.capVideoBitrate(videoTransceiver.sender);
+      pc.addTransceiver(audioTrack ?? "audio", {
+        direction: "sendrecv",
+        streams: [currentStream],
+      });
+      const videoTransceiver = pc.addTransceiver(videoTrack ?? "video", {
+        direction: "sendrecv",
+        streams: [currentStream],
+      });
+      if (videoTrack) {
+        void this.capVideoBitrate(videoTransceiver.sender);
+      }
     }
 
     pc.onicecandidate = (event) => {
@@ -502,6 +504,30 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
         }
         await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
         await this.flushPendingIce(from, pc);
+
+        // Attach our local tracks to the transceivers created by the remote offer
+        const currentStream = window.watchparty.ourStream;
+        if (currentStream) {
+          const audioTrack = currentStream.getAudioTracks()[0] ?? null;
+          const videoTrack = currentStream.getVideoTracks()[0] ?? null;
+          for (const t of pc.getTransceivers()) {
+            const kind = t.receiver.track?.kind;
+            if (kind === "audio") {
+              t.direction = "sendrecv";
+              if (t.sender.track !== audioTrack) {
+                await t.sender.replaceTrack(audioTrack);
+              }
+              t.sender.setStreams?.(currentStream);
+            } else if (kind === "video") {
+              t.direction = "sendrecv";
+              if (t.sender.track !== videoTrack) {
+                await t.sender.replaceTrack(videoTrack);
+              }
+              t.sender.setStreams?.(currentStream);
+            }
+          }
+        }
+
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
         this.sendSignal(from, { sdp: pc.localDescription });
