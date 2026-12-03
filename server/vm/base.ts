@@ -243,10 +243,17 @@ export abstract class VMManager {
     await this.terminateVM(vmid);
   };
 
+  private buildVMHttpUrl = (host: string, pathname: string) => {
+    const useHttps =
+      this.id === "Docker" &&
+      config.NODE_ENV === "development" &&
+      Boolean(config.SSL_KEY_FILE && config.SSL_CRT_FILE);
+    const proto = useHttps ? "https" : "http";
+    return `${proto}://${host}${pathname}`;
+  };
+
   checkVMReady = async (host: string) => {
-    // NOTE: This URL doesn't work for docker since it doesn't have /
-    // But since we don't reuse docker VMs it's ok
-    const url = "https://" + host.replace("/", "/health");
+    const url = this.buildVMHttpUrl(host, "/health");
     try {
       // const out = execSync(`curl -i -L -v --ipv4 '${host}'`);
       // if (!out.toString().startsWith('OK') && !out.toString().startsWith('404 page not found')) {
@@ -491,14 +498,10 @@ export abstract class VMManager {
           );
         }
         if (ready) {
-          const passUrl =
-            "https://" +
-            (vm.host.includes("/")
-              ? vm.host.replace("/", "/password")
-              : vm.host + "/password") +
-            (vm.host.includes("?") ? "&" : "?") +
-            "key=" +
-            config.VBROWSER_ADMIN_KEY;
+          const passUrl = this.buildVMHttpUrl(
+            vm.host,
+            `/password?key=${encodeURIComponent(config.VBROWSER_ADMIN_KEY)}`,
+          );
           // console.log(passUrl);
           const resp2 = await fetch(passUrl, {
             method: "GET",

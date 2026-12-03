@@ -75,8 +75,9 @@ export abstract class BaseClient extends EventEmitter<any> {
     this[EVENT.CONNECTING]();
 
     try {
+      const sep = url.includes("?") ? "&" : "?";
       this._ws = new WebSocket(
-        `${url}?password=${encodeURIComponent(password)}`,
+        `${url}${sep}password=${encodeURIComponent(password)}`,
       );
       this.emit("debug", `connecting to ${this._ws.url}`);
       this._ws.onmessage = this.onMessage.bind(this);
