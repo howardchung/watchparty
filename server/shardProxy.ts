@@ -256,30 +256,28 @@ export function createShardProxyServer(
   return server;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
-  process.on("unhandledRejection", (reason) => {
-    console.error("[shardProxy unhandledRejection]", reason);
-  });
+process.on("unhandledRejection", (reason) => {
+  console.error("[shardProxy unhandledRejection]", reason);
+});
 
-  const rawTargets = process.env.SHARD_TARGETS || DEFAULT_SHARD_TARGETS;
-  const targets = parseShardTargets(rawTargets);
-  const port = Number(process.env.PORT) || 80;
-  const host = process.env.HOST || config.HOST || "0.0.0.0";
+const rawTargets = process.env.SHARD_TARGETS || DEFAULT_SHARD_TARGETS;
+const targets = parseShardTargets(rawTargets);
+const port = Number(process.env.PORT) || 80;
+const host = process.env.HOST || config.HOST || "0.0.0.0";
 
-  const tlsOptions =
-    config.SSL_KEY_FILE && config.SSL_CRT_FILE
-      ? {
-          key: fs.readFileSync(config.SSL_KEY_FILE),
-          cert: fs.readFileSync(config.SSL_CRT_FILE),
-        }
-      : undefined;
+const tlsOptions =
+  config.SSL_KEY_FILE && config.SSL_CRT_FILE
+    ? {
+        key: fs.readFileSync(config.SSL_KEY_FILE),
+        cert: fs.readFileSync(config.SSL_CRT_FILE),
+      }
+    : undefined;
 
-  const server = createShardProxyServer(targets, tlsOptions);
-  server.listen(port, host, () => {
-    console.log(
-      `[shardProxy] listening on ${host}:${port} -> ${targets
-        .map((t) => `${t.id}=${t.host}:${t.port}`)
-        .join(", ")}`,
-    );
-  });
-}
+const server = createShardProxyServer(targets, tlsOptions);
+server.listen(port, host, () => {
+  console.log(
+    `[shardProxy] listening on ${host}:${port} -> ${targets
+      .map((t) => `${t.id}=${t.host}:${t.port}`)
+      .join(", ")}`,
+  );
+});
