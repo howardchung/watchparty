@@ -48,8 +48,10 @@ import {
   type AudioTrackInfo,
 } from "../../utils/clientTranscode";
 import {
+  HlsFilePublisher,
   HlsPublisher,
   isHlsPublishSupported,
+  type RelayPublisher,
 } from "../../utils/hlsPublisher";
 import firebase from "firebase/compat/app";
 import { SubtitleModal } from "../Modal/SubtitleModal";
@@ -280,13 +282,14 @@ export class App extends React.Component<AppProps, AppState> {
     audioTrackId: undefined,
   };
   socket: Socket = null!;
-  hlsPublisher: HlsPublisher | null = null;
+  hlsPublisher: RelayPublisher | null = null;
   hlsPublishTokens = new Map<string, string>();
   hlsRelayPlayer: Hls | null = null;
   hlsRelayUrl: string | null = null;
   hlsRelayAbortController: AbortController | null = null;
   ytDebounce = true;
   localStreamToPublish?: MediaStream;
+  localFileToPublish?: File;
   isLocalStreamAFile = false;
   transcoder?: ClientTranscoder;
   publisherConns: PCDict = {};
@@ -1223,14 +1226,25 @@ export class App extends React.Component<AppProps, AppState> {
       leftVideo.src = URL.createObjectURL(file);
     }
     leftVideo.play();
-    //@ts-expect-error
-    this.localStreamToPublish = leftVideo?.captureStream();
     this.isLocalStreamAFile = true;
-    if (this.localStreamToPublish) {
+    if (useRelay) {
+      // Relay processes the File directly via WebCodecs + mediabunny (no video.captureStream())
+      this.localFileToPublish = file;
+      this.localStreamToPublish = undefined;
       this.socket.emit("CMD:joinScreenShare", {
         file: true,
-        relay: useRelay,
+        relay: true,
       });
+    } else {
+      this.localFileToPublish = undefined;
+      //@ts-expect-error
+      this.localStreamToPublish = leftVideo?.captureStream();
+      if (this.localStreamToPublish) {
+        this.socket.emit("CMD:joinScreenShare", {
+          file: true,
+          relay: false,
+        });
+      }
     }
   };
 
@@ -1284,7 +1298,8 @@ export class App extends React.Component<AppProps, AppState> {
   // Encode and upload 1-second CMAF HLS segments to WatchParty's Express HLS relay
   publishHlsRelay = async (hlsPath: string) => {
     const localStream = this.localStreamToPublish;
-    if (!localStream || this.hlsPublisher) {
+    const localFile = this.localFileToPublish;
+    if ((!localStream && !localFile) || this.hlsPublisher) {
       return;
     }
     const match = hlsPath.match(/^\/hls\/([^/?]+)\//);
@@ -1297,21 +1312,31 @@ export class App extends React.Component<AppProps, AppState> {
       return;
     }
     const masterUrl = serverPath + hlsPath;
-    const publisher = new HlsPublisher({
-      stream: localStream,
-      masterUrl,
-      publishToken,
-      onError: (err) => {
-        if (this.hlsPublisher === publisher) {
-          this.showError(`Relay stream failed: ${err.message}`);
-          this.stopPublishingLocalStream();
-        }
-      },
-    });
+    const onError = (err: Error) => {
+      if (this.hlsPublisher === publisher) {
+        this.showError(`Relay stream failed: ${err.message}`);
+        this.stopPublishingLocalStream();
+      }
+    };
+    const publisher: RelayPublisher =
+      this.isLocalStreamAFile && localFile
+        ? new HlsFilePublisher({
+            file: localFile,
+            video: this.HTMLInterface.getVideoEl(),
+            masterUrl,
+            publishToken,
+            onError,
+          })
+        : new HlsPublisher({
+            stream: localStream!,
+            masterUrl,
+            publishToken,
+            onError,
+          });
     this.hlsPublisher = publisher;
 
     // For screenshare, show a muted local preview directly without re-downloading our own HLS stream
-    if (!this.isLocalStreamAFile) {
+    if (!this.isLocalStreamAFile && localStream) {
       const leftVideo = this.HTMLInterface.getVideoEl();
       if (leftVideo) {
         leftVideo.src = "";
@@ -1425,7 +1450,7 @@ export class App extends React.Component<AppProps, AppState> {
   stopPublishingLocalStream = async () => {
     this.stopConvert();
     this.stopHlsRelay();
-    if (this.localStreamToPublish) {
+    if (this.localStreamToPublish || this.localFileToPublish) {
       this.socket.emit("CMD:leaveScreenShare");
       // We don't actually need to unmute if it's a fileshare but this is fine
       this.localSetMute(false);
@@ -1435,6 +1460,7 @@ export class App extends React.Component<AppProps, AppState> {
         track.stop();
       });
     this.localStreamToPublish = undefined;
+    this.localFileToPublish = undefined;
     if (this.consumerConn) {
       this.consumerConn.close();
       this.consumerConn = undefined;
@@ -1465,7 +1491,10 @@ export class App extends React.Component<AppProps, AppState> {
       const unprefixed = this.state.roomMedia.replace(prefix, "");
       const hlsPath = unprefixed.split("@")[1];
       if (sharer?.id === selfId) {
-        if (!this.hlsPublisher && this.localStreamToPublish) {
+        if (
+          !this.hlsPublisher &&
+          (this.localStreamToPublish || this.localFileToPublish)
+        ) {
           await this.publishHlsRelay(hlsPath);
         }
       } else if (!this.isLocalStreamAFile) {
