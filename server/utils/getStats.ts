@@ -163,6 +163,7 @@ export async function getStats() {
   const playlistAdds = await getRedisCountDay("playlistAdds");
   const screenShareStarts = await getRedisCountDay("screenShareStarts");
   const fileShareStarts = await getRedisCountDay("fileShareStarts");
+  const directFileShareStarts = await getRedisCountDay("directFileShareStarts");
   const hlsRelayStarts = await getRedisCountDay("hlsRelayStarts");
   const videoChatStarts = await getRedisCountDay("videoChatStarts");
   const connectStarts = await getRedisCountDay("connectStarts");
@@ -256,6 +257,7 @@ export async function getStats() {
       playlistAdds,
       screenShareStarts,
       fileShareStarts,
+      directFileShareStarts,
       hlsRelayStarts,
       subUploads,
       subDownloadsOS,

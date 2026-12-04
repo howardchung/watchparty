@@ -1062,6 +1062,9 @@ export class Room {
     if (data && data.file) {
       this.cmdHost(socket, "fileshare://" + socket.clientId + relaySuffix);
       redisCount("fileShareStarts");
+      if (data.direct) {
+        redisCount("directFileShareStarts");
+      }
     } else {
       this.cmdHost(socket, "screenshare://" + socket.clientId + relaySuffix);
       redisCount("screenShareStarts");
