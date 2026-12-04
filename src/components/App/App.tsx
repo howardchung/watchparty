@@ -303,6 +303,7 @@ export class App extends React.Component<AppProps, AppState> {
   p2pFileBroadcaster?: P2PFileBroadcaster;
   p2pFileReceiver?: P2PFileReceiver;
   publisherConns: Record<string, WebRTCPeer> = {};
+  publisherPruneTimers = new Map<string, number>();
   consumerConn?: WebRTCPeer;
   progressUpdater?: number;
   heartbeat: number | undefined = undefined;
@@ -1431,6 +1432,10 @@ export class App extends React.Component<AppProps, AppState> {
       this.consumerConn.close();
       this.consumerConn = undefined;
     }
+    for (const timer of this.publisherPruneTimers.values()) {
+      window.clearTimeout(timer);
+    }
+    this.publisherPruneTimers.clear();
     Object.values(this.publisherConns).forEach((pc) => {
       pc.close();
     });
@@ -1517,14 +1522,35 @@ export class App extends React.Component<AppProps, AppState> {
         });
       }
 
-      // Delete and close any connections that aren't in the current member list (maybe someone disconnected)
-      // This allows them to rejoin later
+      // Keep live P2P connections across brief server restarts with an 8s grace period
       const clientIds = new Set(this.state.participants.map((p) => p.id));
-      Object.entries(this.publisherConns).forEach(([key, value]) => {
-        if (!clientIds.has(key)) {
-          value.close();
+      Object.entries(this.publisherConns).forEach(([key, peer]) => {
+        if (clientIds.has(key)) {
+          const pending = this.publisherPruneTimers.get(key);
+          if (pending !== undefined) {
+            window.clearTimeout(pending);
+            this.publisherPruneTimers.delete(key);
+          }
+        } else if (
+          peer.pc.iceConnectionState === "failed" ||
+          peer.pc.iceConnectionState === "closed"
+        ) {
+          peer.close();
           delete this.publisherConns[key];
           this.p2pFileBroadcaster?.removePeer(key);
+        } else if (!this.publisherPruneTimers.has(key)) {
+          const timer = window.setTimeout(() => {
+            this.publisherPruneTimers.delete(key);
+            const stillPresent = this.state.participants.some(
+              (p) => p.id === key,
+            );
+            if (!stillPresent && this.publisherConns[key] === peer) {
+              peer.close();
+              delete this.publisherConns[key];
+              this.p2pFileBroadcaster?.removePeer(key);
+            }
+          }, 8_000);
+          this.publisherPruneTimers.set(key, timer);
         }
       });
 

@@ -50,6 +50,7 @@ const VIDEO_CONSTRAINTS: MediaTrackConstraints = {
 const MAX_VIDEO_BITRATE = 450_000;
 const SPEAKING_THRESHOLD = 0.025;
 const SPEAKING_POLL_MS = 150;
+const PEER_PRUNE_GRACE_MS = 8_000;
 
 interface VideoChatProps {
   socket: Socket;
@@ -90,6 +91,7 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
   socket = this.props.socket;
 
   private peers = new Map<string, WebRTCPeer>();
+  private pruneTimers = new Map<string, number>();
   private remoteStreams = new Map<string, MediaStream>();
   private audioContext: AudioContext | null = null;
   private analysers = new Map<string, AnalyserEntry>();
@@ -110,6 +112,7 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
 
   componentDidMount() {
     this.socket.on("signal", this.handleSignal);
+    this.socket.on("connect", this.handleSocketReconnect);
     navigator.mediaDevices?.addEventListener?.(
       "devicechange",
       this.refreshDevices,
@@ -118,16 +121,47 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
 
   componentWillUnmount() {
     this.socket.off("signal", this.handleSignal);
+    this.socket.off("connect", this.handleSocketReconnect);
     navigator.mediaDevices?.removeEventListener?.(
       "devicechange",
       this.refreshDevices,
     );
+    this.clearPruneTimers();
     if (window.watchparty.ourStream) {
       this.stopWebRTC();
     } else {
       this.teardownAudioMonitor();
     }
   }
+
+  private handleSocketReconnect = () => {
+    if (window.watchparty.ourStream) {
+      this.emitUserMute();
+    }
+  };
+
+  private clearPruneTimers = () => {
+    for (const timer of this.pruneTimers.values()) {
+      window.clearTimeout(timer);
+    }
+    this.pruneTimers.clear();
+  };
+
+  private removePeer = (key: string) => {
+    const timer = this.pruneTimers.get(key);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      this.pruneTimers.delete(key);
+    }
+    const peer = this.peers.get(key);
+    if (peer) {
+      peer.close();
+      this.peers.delete(key);
+    }
+    delete window.watchparty.videoPCs[key];
+    this.remoteStreams.delete(key);
+    this.untrackAudioForSpeaking(key);
+  };
 
   componentDidUpdate(prevProps: VideoChatProps) {
     if (this.props.rosterUpdateTS !== prevProps.rosterUpdateTS) {
@@ -508,6 +542,7 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
       track.stop();
     });
     window.watchparty.ourStream = undefined;
+    this.clearPruneTimers();
     this.peers.forEach((peer) => peer.close());
     this.peers.clear();
     Object.keys(videoPCs).forEach((key) => {
@@ -715,17 +750,33 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
     const videoPCs = window.watchparty.videoPCs;
     const selfId = getOrCreateClientId();
 
-    // Close connections for users who left video chat or disconnected
+    // Grace-period prune for users who temporarily disappear during a server restart
     const activeIds = new Set(
       this.props.participants.filter((p) => p.isVideoChat).map((p) => p.id),
     );
     for (const [key, peer] of this.peers.entries()) {
-      if (!activeIds.has(key)) {
-        peer.close();
-        this.peers.delete(key);
-        delete videoPCs[key];
-        this.remoteStreams.delete(key);
-        this.untrackAudioForSpeaking(key);
+      if (activeIds.has(key)) {
+        const pending = this.pruneTimers.get(key);
+        if (pending !== undefined) {
+          window.clearTimeout(pending);
+          this.pruneTimers.delete(key);
+        }
+      } else if (
+        peer.pc.iceConnectionState === "failed" ||
+        peer.pc.iceConnectionState === "closed"
+      ) {
+        this.removePeer(key);
+      } else if (!this.pruneTimers.has(key)) {
+        const timer = window.setTimeout(() => {
+          this.pruneTimers.delete(key);
+          const stillActive = this.props.participants.some(
+            (p) => p.id === key && p.isVideoChat,
+          );
+          if (!stillActive) {
+            this.removePeer(key);
+          }
+        }, PEER_PRUNE_GRACE_MS);
+        this.pruneTimers.set(key, timer);
       }
     }
 
