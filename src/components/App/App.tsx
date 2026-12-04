@@ -1228,7 +1228,10 @@ export class App extends React.Component<AppProps, AppState> {
     return stream;
   };
 
-  startFileShare = async (useRelay: boolean) => {
+  startFileShare = async (
+    useRelay: boolean,
+    options?: { convert?: boolean },
+  ) => {
     if (useRelay && !isHlsPublishSupported()) {
       this.showError(
         "Your browser doesn't support WebCodecs, which is required for relay streaming.",
@@ -1265,7 +1268,7 @@ export class App extends React.Component<AppProps, AppState> {
       const loaded = await this.loadFileOnVideo(
         file,
         leftVideo,
-        this.state.convertEnabled,
+        options?.convert ?? this.state.convertEnabled,
         0,
       );
       if (!loaded) {
@@ -2128,6 +2131,7 @@ export class App extends React.Component<AppProps, AppState> {
           <FileShareModal
             closeModal={() => this.setState({ isFileShareModalOpen: false })}
             startFileShare={this.startFileShare}
+            defaultConvert={this.state.convertEnabled}
           />
         )}
         {this.state.isSubtitleModalOpen && (

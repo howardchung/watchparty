@@ -1,15 +1,22 @@
-import React, { useContext } from "react";
-import { Modal, Button, Table } from "@mantine/core";
+import React, { useContext, useState } from "react";
+import { Modal, Button, Table, Checkbox } from "@mantine/core";
 import { SubscribeButton } from "../SubscribeButton/SubscribeButton";
 import { MetadataContext } from "../../MetadataContext";
+import { isClientTranscodeSupported } from "../../utils/clientTranscode";
 import { isHlsPublishSupported } from "../../utils/hlsPublisher";
 
 export const FileShareModal = (props: {
   closeModal: () => void;
-  startFileShare: (useRelay: boolean) => void;
+  startFileShare: (
+    useRelay: boolean,
+    options?: { convert?: boolean },
+  ) => void;
+  defaultConvert?: boolean;
 }) => {
   const context = useContext(MetadataContext);
   const { closeModal } = props;
+  const [convert, setConvert] = useState(Boolean(props.defaultConvert));
+  const canConvert = isClientTranscodeSupported();
   const canRelay = isHlsPublishSupported();
   const subscribeButton = <SubscribeButton />;
   return (
@@ -61,7 +68,7 @@ export const FileShareModal = (props: {
             <Table.Td>
               <Button
                 onClick={() => {
-                  props.startFileShare(false);
+                  props.startFileShare(false, { convert });
                   props.closeModal();
                 }}
               >
@@ -74,7 +81,7 @@ export const FileShareModal = (props: {
                   color="orange"
                   disabled={!canRelay}
                   onClick={() => {
-                    props.startFileShare(true);
+                    props.startFileShare(true, { convert });
                     props.closeModal();
                   }}
                 >
@@ -87,6 +94,18 @@ export const FileShareModal = (props: {
           </Table.Tr>
         </Table.Tbody>
       </Table>
+      <Checkbox
+        mt="md"
+        disabled={!canConvert}
+        checked={convert}
+        onChange={(e) => setConvert(e.currentTarget.checked)}
+        label="Convert video on my device before sharing (use if video or audio doesn't share)"
+        description={
+          canConvert
+            ? "Converts to a web-compatible format, which uses your CPU/GPU. Also allows choosing between audio tracks of converted files (e.g. languages)."
+            : "Your browser doesn't support WebCodecs, which is required for converting."
+        }
+      />
     </Modal>
   );
 };
