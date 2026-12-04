@@ -43,6 +43,7 @@ import { ErrorModal } from "../Modal/ErrorModal";
 import { PasswordModal } from "../Modal/PasswordModal";
 import { ScreenShareModal } from "../Modal/ScreenShareModal";
 import { FileShareModal } from "../Modal/FileShareModal";
+import type { CustomSourceOptions } from "mediabunny";
 import {
   ClientTranscoder,
   isClientTranscodeSupported,
@@ -53,6 +54,11 @@ import {
   isHlsPublishSupported,
   type RelayPublisher,
 } from "../../utils/hlsPublisher";
+import {
+  P2P_RANGE_CHANNEL,
+  P2PRangeClient,
+  P2PRangeServer,
+} from "../../utils/p2pRangeShare";
 import { WebRTCPeer, type SignalMessage } from "../../utils/webrtcPeer";
 import firebase from "firebase/compat/app";
 import { SubtitleModal } from "../Modal/SubtitleModal";
@@ -291,6 +297,8 @@ export class App extends React.Component<AppProps, AppState> {
   ytDebounce = true;
   localStreamToPublish?: MediaStream;
   localFileObjectUrl?: string;
+  p2pRangeServer?: P2PRangeServer;
+  p2pRangeClient?: P2PRangeClient;
   isLocalStreamAFile = false;
   transcoder?: ClientTranscoder;
   publisherConns: Record<string, WebRTCPeer> = {};
@@ -341,6 +349,8 @@ export class App extends React.Component<AppProps, AppState> {
     document.removeEventListener("keydown", this.onKeydown);
     window.clearInterval(this.heartbeat);
     this.stopHlsRelay();
+    this.p2pRangeServer?.stop();
+    this.p2pRangeClient?.destroy();
     if (this.localFileObjectUrl) {
       URL.revokeObjectURL(this.localFileObjectUrl);
       this.localFileObjectUrl = undefined;
@@ -1090,7 +1100,7 @@ export class App extends React.Component<AppProps, AppState> {
   };
 
   createTranscoder = (
-    source: File | string,
+    source: File | string | CustomSourceOptions,
     video: HTMLMediaElement,
     startTime: number,
     onError: (err: Error) => void,
@@ -1230,8 +1240,9 @@ export class App extends React.Component<AppProps, AppState> {
 
   startFileShare = async (
     useRelay: boolean,
-    options?: { convert?: boolean },
+    options?: { convert?: boolean; direct?: boolean },
   ) => {
+    const isDirect = Boolean(options?.direct);
     if (useRelay && !isHlsPublishSupported()) {
       this.showError(
         "Your browser doesn't support WebCodecs, which is required for relay streaming.",
@@ -1244,7 +1255,10 @@ export class App extends React.Component<AppProps, AppState> {
           mozCaptureStream?: () => MediaStream;
         })
       | null;
-    if (!leftVideo || (!leftVideo.captureStream && !leftVideo.mozCaptureStream)) {
+    if (
+      !leftVideo ||
+      (!isDirect && !leftVideo.captureStream && !leftVideo.mozCaptureStream)
+    ) {
       this.showError(
         "Your browser doesn't support capturing media streams from local files (try Chrome, Edge, or Firefox).",
       );
@@ -1256,6 +1270,8 @@ export class App extends React.Component<AppProps, AppState> {
     }
     const file = files[0];
     this.stopConvert();
+    this.p2pRangeServer?.stop();
+    this.p2pRangeServer = undefined;
     if (this.localFileObjectUrl) {
       URL.revokeObjectURL(this.localFileObjectUrl);
       this.localFileObjectUrl = undefined;
@@ -1275,11 +1291,21 @@ export class App extends React.Component<AppProps, AppState> {
         this.isLocalStreamAFile = false;
         return;
       }
-      this.localStreamToPublish = await this.captureVideoStream(leftVideo);
-      this.socket.emit("CMD:joinScreenShare", {
-        file: true,
-        relay: useRelay,
-      });
+      if (isDirect) {
+        await leftVideo.play().catch(() => {});
+        this.p2pRangeServer = new P2PRangeServer(file);
+        this.socket.emit("CMD:joinScreenShare", {
+          file: true,
+          relay: false,
+          direct: true,
+        });
+      } else {
+        this.localStreamToPublish = await this.captureVideoStream(leftVideo);
+        this.socket.emit("CMD:joinScreenShare", {
+          file: true,
+          relay: useRelay,
+        });
+      }
     } catch (err) {
       console.error("Failed to start file share:", err);
       this.showError(
@@ -1488,11 +1514,19 @@ export class App extends React.Component<AppProps, AppState> {
   stopPublishingLocalStream = async () => {
     this.stopConvert();
     this.stopHlsRelay();
+    if (this.p2pRangeServer) {
+      this.p2pRangeServer.stop();
+      this.p2pRangeServer = undefined;
+    }
+    if (this.p2pRangeClient) {
+      this.p2pRangeClient.destroy();
+      this.p2pRangeClient = undefined;
+    }
     if (this.localFileObjectUrl) {
       URL.revokeObjectURL(this.localFileObjectUrl);
       this.localFileObjectUrl = undefined;
     }
-    if (this.localStreamToPublish) {
+    if (this.localStreamToPublish || this.isLocalStreamAFile) {
       this.socket.emit("CMD:leaveScreenShare");
       // We don't actually need to unmute if it's a fileshare but this is fine
       this.localSetMute(false);
@@ -1567,6 +1601,7 @@ export class App extends React.Component<AppProps, AppState> {
         ) {
           peer.close();
           delete this.publisherConns[key];
+          this.p2pRangeServer?.removePeer(key);
         } else if (!this.publisherPruneTimers.has(key)) {
           const timer = window.setTimeout(() => {
             this.publisherPruneTimers.delete(key);
@@ -1576,6 +1611,7 @@ export class App extends React.Component<AppProps, AppState> {
             if (!stillPresent && this.publisherConns[key] === peer) {
               peer.close();
               delete this.publisherConns[key];
+              this.p2pRangeServer?.removePeer(key);
             }
           }, 8_000);
           this.publisherPruneTimers.set(key, timer);
@@ -1599,16 +1635,22 @@ export class App extends React.Component<AppProps, AppState> {
               if (this.publisherConns[id] === peer) {
                 peer.close();
                 delete this.publisherConns[id];
+                this.p2pRangeServer?.removePeer(id);
                 void this.setupRTCConnections();
               }
             },
           });
           this.publisherConns[id] = peer;
-          this.localStreamToPublish?.getTracks().forEach((track) => {
-            if (this.localStreamToPublish != null) {
-              peer.pc.addTrack(track, this.localStreamToPublish);
-            }
-          });
+          if (this.p2pRangeServer) {
+            const dc = peer.pc.createDataChannel(P2P_RANGE_CHANNEL);
+            this.p2pRangeServer.addPeer(id, dc);
+          } else {
+            this.localStreamToPublish?.getTracks().forEach((track) => {
+              if (this.localStreamToPublish != null) {
+                peer.pc.addTrack(track, this.localStreamToPublish);
+              }
+            });
+          }
         }
       });
     }
@@ -1650,6 +1692,50 @@ export class App extends React.Component<AppProps, AppState> {
             leftVideo.src = "";
             leftVideo.srcObject = event.streams[0];
             this.localPlay();
+          }
+        },
+        onDataChannel: (event: RTCDataChannelEvent) => {
+          if (event.channel.label === P2P_RANGE_CHANNEL) {
+            const leftVideo = this.HTMLInterface.getVideoEl();
+            if (!leftVideo) {
+              return;
+            }
+            this.stopConvert();
+            this.p2pRangeClient?.destroy();
+            const client = new P2PRangeClient(event.channel);
+            this.p2pRangeClient = client;
+            leftVideo.srcObject = null;
+            const leaderTime = this.getLeaderTime();
+            const startTime =
+              Number.isFinite(leaderTime) && leaderTime > 0 ? leaderTime : 0;
+            const transcoder = this.createTranscoder(
+              client.createCustomSourceOptions(),
+              leftVideo,
+              startTime,
+              (err) => {
+                if (this.transcoder === transcoder) {
+                  this.showError(`Direct file playback failed: ${err.message}`);
+                  this.stopConvert();
+                }
+              },
+            );
+            void transcoder
+              .start()
+              .then(() => {
+                if (this.transcoder === transcoder) {
+                  this.localPlay();
+                }
+              })
+              .catch((err) => {
+                if (this.transcoder === transcoder) {
+                  this.showError(
+                    err instanceof Error
+                      ? err.message
+                      : "Failed to start direct file playback",
+                  );
+                  this.stopConvert();
+                }
+              });
           }
         },
       });
@@ -2061,7 +2147,9 @@ export class App extends React.Component<AppProps, AppState> {
 
   render() {
     const sharer = this.state.participants.find((p) => p.isScreenShare);
-    const isSharingLocally = Boolean(this.localStreamToPublish);
+    const isSharingLocally = Boolean(
+      this.localStreamToPublish || this.p2pRangeServer,
+    );
     const playlist = this.state.playlist;
     const controls = (
       <Controls

@@ -27,6 +27,7 @@ import type {
   Conversion,
   ConversionAudioOptions,
   ConversionVideoOptions,
+  CustomSourceOptions,
   Input,
   InputAudioTrack,
   InputVideoTrack,
@@ -62,8 +63,8 @@ const AUDIO_CANDIDATES = [
 ] as const;
 
 export interface ClientTranscoderOptions {
-  /** A local file, or a URL (must support CORS and range requests) */
-  source: File | string;
+  /** A local file, a URL (must support CORS and range requests), or a mediabunny CustomSource */
+  source: File | string | CustomSourceOptions;
   /** The element that will play the converted media */
   video: HTMLMediaElement;
   /** Where in the media (seconds) to start converting and playing from. Defaults to 0. */
@@ -147,7 +148,9 @@ export class ClientTranscoder {
       source:
         typeof source === "string"
           ? new mb.UrlSource(source)
-          : new mb.BlobSource(source),
+          : source instanceof Blob
+            ? new mb.BlobSource(source)
+            : new mb.CustomSource(source),
       formats: mb.ALL_FORMATS,
     });
     try {

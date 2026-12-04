@@ -1020,7 +1020,7 @@ export class Room {
   };
 
   private joinScreenSharing = (socket: Socket, raw: unknown) => {
-    const data = raw as { file: boolean; relay?: boolean };
+    const data = raw as { file: boolean; relay?: boolean; direct?: boolean };
     if (!data) {
       return;
     }
@@ -1030,6 +1030,13 @@ export class Room {
       socket.emit(
         "errorMessage",
         "There is already an active share in this room",
+      );
+      return;
+    }
+    if (data?.direct && config.FIREBASE_ADMIN_SDK_CONFIG && !socket.isSub) {
+      socket.emit(
+        "errorMessage",
+        "WatchParty Plus is required to use direct file sharing.",
       );
       return;
     }

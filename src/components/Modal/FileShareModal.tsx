@@ -9,7 +9,7 @@ export const FileShareModal = (props: {
   closeModal: () => void;
   startFileShare: (
     useRelay: boolean,
-    options?: { convert?: boolean },
+    options?: { convert?: boolean; direct?: boolean },
   ) => void;
 }) => {
   const context = useContext(MetadataContext);
@@ -32,6 +32,7 @@ export const FileShareModal = (props: {
           <Table.Tr>
             <Table.Th />
             <Table.Th>WatchParty Free</Table.Th>
+            <Table.Th>WatchParty Plus (Direct)</Table.Th>
             <Table.Th>WatchParty Plus (Relay)</Table.Th>
           </Table.Tr>
         </Table.Thead>
@@ -43,6 +44,10 @@ export const FileShareModal = (props: {
               Stream your video to each viewer from your device.
             </Table.Td>
             <Table.Td>
+              Stream the original file directly to each viewer at full quality
+              (no re-encoding on sharer; works on Safari).
+            </Table.Td>
+            <Table.Td>
               Stream your video to our relay server, which distributes it to
               viewers, reducing bandwidth usage.
             </Table.Td>
@@ -50,16 +55,19 @@ export const FileShareModal = (props: {
           <Table.Tr>
             <Table.Td>Latency</Table.Td>
             <Table.Td>{`<1s`}</Table.Td>
+            <Table.Td>{`<1s`}</Table.Td>
             <Table.Td>{`~3s`}</Table.Td>
           </Table.Tr>
           <Table.Tr>
             <Table.Td>Recommended Max Viewers</Table.Td>
             <Table.Td>5</Table.Td>
+            <Table.Td>2–5</Table.Td>
             <Table.Td>100+</Table.Td>
           </Table.Tr>
           <Table.Tr>
             <Table.Td>Recommended Upload Speed</Table.Td>
             <Table.Td>5 Mbps per viewer</Table.Td>
+            <Table.Td>File bitrate per viewer</Table.Td>
             <Table.Td>5 Mbps</Table.Td>
           </Table.Tr>
           <Table.Tr>
@@ -73,6 +81,21 @@ export const FileShareModal = (props: {
               >
                 Start Fileshare
               </Button>
+            </Table.Td>
+            <Table.Td>
+              {context.isSubscriber ? (
+                <Button
+                  color="orange"
+                  onClick={() => {
+                    props.startFileShare(false, { convert, direct: true });
+                    props.closeModal();
+                  }}
+                >
+                  Start Direct Fileshare
+                </Button>
+              ) : (
+                subscribeButton
+              )}
             </Table.Td>
             <Table.Td>
               {context.isSubscriber ? (
