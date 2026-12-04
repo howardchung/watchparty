@@ -222,16 +222,23 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
     }
     const selfId = getOrCreateClientId();
     if (id === selfId) {
-      videoEl.muted = true;
+      if (!videoEl.muted) {
+        videoEl.muted = true;
+      }
       return;
     }
     const localMuted = Boolean(this.state.peerLocalMuted[id]);
-    const volume = this.state.peerVolumes[id] ?? 1;
-    videoEl.muted = localMuted;
-    videoEl.volume = Math.max(0, Math.min(1, volume));
+    const volume = Math.max(0, Math.min(1, this.state.peerVolumes[id] ?? 1));
+    if (videoEl.muted !== localMuted) {
+      videoEl.muted = localMuted;
+    }
+    if (Math.abs(videoEl.volume - volume) > 0.001) {
+      videoEl.volume = volume;
+    }
     if (
       this.state.selectedOutputId &&
-      typeof (videoEl as any).setSinkId === "function"
+      typeof (videoEl as any).setSinkId === "function" &&
+      (videoEl as any).sinkId !== this.state.selectedOutputId
     ) {
       void (videoEl as any)
         .setSinkId(this.state.selectedOutputId)
@@ -243,6 +250,7 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
     const el = window.watchparty.videoRefs[id];
     if (el && el.srcObject !== stream) {
       el.srcObject = stream;
+      void el.play().catch(() => {});
     }
     this.applyPeerAudioSettings(id, el);
   };
@@ -254,18 +262,29 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
     this.speakingInterval = window.setInterval(() => {
       const nextSpeaking: Record<string, boolean> = {};
       const selfId = getOrCreateClientId();
-      for (const [id, entry] of this.analysers.entries()) {
-        if (id === selfId && !this.getAudioWebRTC()) {
-          continue;
-        }
-        entry.analyser.getByteTimeDomainData(entry.data);
+      // Local mic speaking detection via AudioContext analyser
+      const localEntry = this.analysers.get(selfId);
+      if (localEntry && this.getAudioWebRTC()) {
+        localEntry.analyser.getByteTimeDomainData(localEntry.data);
         let sumSq = 0;
-        for (let i = 0; i < entry.data.length; i++) {
-          const v = (entry.data[i] - 128) / 128;
+        for (let i = 0; i < localEntry.data.length; i++) {
+          const v = (localEntry.data[i] - 128) / 128;
           sumSq += v * v;
         }
-        const rms = Math.sqrt(sumSq / entry.data.length);
+        const rms = Math.sqrt(sumSq / localEntry.data.length);
         if (rms > SPEAKING_THRESHOLD) {
+          nextSpeaking[selfId] = true;
+        }
+      }
+      // Remote peer speaking detection via WebRTC receiver synchronization sources
+      // (avoids attaching remote WebRTC streams to AudioContext, which can break AEC/audio playback)
+      for (const [id, peer] of this.peers.entries()) {
+        const audioReceiver = peer.pc
+          .getReceivers()
+          .find((r) => r.track?.kind === "audio");
+        const sources = audioReceiver?.getSynchronizationSources?.();
+        const level = sources?.[0]?.audioLevel ?? 0;
+        if (level > SPEAKING_THRESHOLD) {
           nextSpeaking[id] = true;
         }
       }
@@ -387,22 +406,22 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
       isPolite: !isOfferer,
       sendSignal: (msg) => this.sendSignal(id, msg),
       onTrack: (event: RTCTrackEvent) => {
+        // Keep a single stable MediaStream per peer so incoming video tracks never overwrite audio tracks
         let stream = this.remoteStreams.get(id);
-        if (event.streams[0]) {
-          stream = event.streams[0];
-        } else {
-          if (!stream) {
-            stream = new MediaStream();
-          }
-          if (!stream.getTracks().includes(event.track)) {
-            stream.addTrack(event.track);
-          }
+        if (!stream) {
+          stream = new MediaStream();
+          this.remoteStreams.set(id, stream);
         }
-        this.remoteStreams.set(id, stream);
+        stream.getTracks().forEach((existing) => {
+          if (existing.kind === event.track.kind && existing.id !== event.track.id) {
+            stream!.removeTrack(existing);
+          }
+        });
+        if (!stream.getTracks().includes(event.track)) {
+          stream.addTrack(event.track);
+        }
         this.attachStreamToElement(id, stream);
-        if (event.track.kind === "audio") {
-          this.trackAudioForSpeaking(id, stream);
-        }
+        this.startAudioMonitor();
       },
       onBeforeAnswer: async (pc) => {
         // Attach our local tracks to the transceivers created by the remote offer
@@ -1151,6 +1170,7 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
                             : this.remoteStreams.get(p.id);
                           if (stream && el.srcObject !== stream) {
                             el.srcObject = stream;
+                            void el.play().catch(() => {});
                           }
                           this.applyPeerAudioSettings(p.id, el);
                         } else {
