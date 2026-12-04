@@ -275,31 +275,84 @@ export class Hetzner extends VMManager {
     }
     const data = await response.json();
     const id = data.server.id;
-    await new Promise((resolve) => setTimeout(resolve, 4 * 60 * 1000));
-    // Validate snapshot server was created successfully
-    // const response3 = await fetch(
-    //   'http://' + data.server.public_net?.ipv4?.ip + ':5000'
-    // );
-    const response2 = await fetch(
-      `https://api.hetzner.cloud/v1/servers/${id}/actions/create_image`,
-      {
-        method: "POST",
-        headers: {
-          Authorization: "Bearer " + HETZNER_TOKEN,
-          "Content-Type": "application/json",
+    const ip = data.server.public_net?.ipv4?.ip;
+    try {
+      // Poll the test container started at the end of dev/vbrowser.sh on :5000
+      const deadline = Date.now() + 10 * 60 * 1000;
+      let ready = false;
+      while (Date.now() < deadline) {
+        if (ip) {
+          try {
+            const check = await fetch(`http://${ip}:5000`, {
+              signal: AbortSignal.timeout(5000),
+            });
+            if (check.ok) {
+              ready = true;
+              break;
+            }
+          } catch {
+            // Still booting / pulling image
+          }
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5000));
+      }
+      if (!ready) {
+        throw new Error(
+          `Snapshot server ${id} (${ip}) did not become ready on :5000 within 10 minutes`,
+        );
+      }
+      const response2 = await fetch(
+        `https://api.hetzner.cloud/v1/servers/${id}/actions/create_image`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer " + HETZNER_TOKEN,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            type: "snapshot",
+            description: `vBrowserSnapshot-${new Date().toISOString().slice(0, 10)}`,
+          }),
         },
-      },
-    );
-    if (!response2.ok) {
-      throw Object.assign(
-        new Error(`HTTP ${response2.status}: ${await response2.text()}`),
-        { status: response2.status },
       );
+      if (!response2.ok) {
+        throw Object.assign(
+          new Error(`HTTP ${response2.status}: ${await response2.text()}`),
+          { status: response2.status },
+        );
+      }
+      const data2 = await response2.json();
+      const imageId = data2.image.id;
+      const actionId = data2.action?.id;
+      if (actionId) {
+        const actionDeadline = Date.now() + 5 * 60 * 1000;
+        while (Date.now() < actionDeadline) {
+          const actionResp = await fetch(
+            `https://api.hetzner.cloud/v1/actions/${actionId}`,
+            {
+              headers: {
+                Authorization: "Bearer " + HETZNER_TOKEN,
+              },
+            },
+          );
+          if (actionResp.ok) {
+            const actionData = await actionResp.json();
+            if (actionData.action?.status === "success") {
+              break;
+            }
+            if (actionData.action?.status === "error") {
+              throw new Error(
+                `Hetzner snapshot action failed: ${JSON.stringify(actionData.action.error)}`,
+              );
+            }
+          }
+          await new Promise((resolve) => setTimeout(resolve, 3000));
+        }
+      }
+      return imageId;
+    } finally {
+      await this.terminateVM(id);
     }
-    const data2 = await response2.json();
-    const imageId = data2.image.id;
-    await this.terminateVM(id);
-    return imageId;
   };
 
   mapServerObject = (server: any): VM => {
