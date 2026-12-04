@@ -234,6 +234,12 @@ export async function buildAudioTrackOptions(
         MediaSource.isTypeSupported(`audio/mp4; codecs="${codecString}"`)),
   );
   if (canCopyAudio) {
+    console.log("[mediaTracks] audio stream-copy:", {
+      codec: track.codec,
+      codecString,
+      channels: track.numberOfChannels,
+      sampleRate: track.sampleRate,
+    });
     return {};
   }
   if (typeof AudioEncoder === "undefined") {
@@ -242,7 +248,13 @@ export async function buildAudioTrackOptions(
   const numberOfChannels = Math.min(2, track.numberOfChannels || 2);
   const sampleRate = 48000;
   const quality = new mb.Quality({ bitrate });
-  const codec = await mb.getFirstEncodableAudioCodec(["aac", "opus"], {
+  // Prefer Opus (built-in libopus software encoder) over OS AAC encoders which can crackle in WebCodecs
+  const candidates: ("opus" | "aac")[] =
+    typeof MediaSource === "undefined" ||
+    MediaSource.isTypeSupported('audio/mp4; codecs="opus"')
+      ? ["opus", "aac"]
+      : ["aac", "opus"];
+  const codec = await mb.getFirstEncodableAudioCodec(candidates, {
     numberOfChannels,
     sampleRate,
     quality,
@@ -250,6 +262,14 @@ export async function buildAudioTrackOptions(
   if (!codec) {
     return { discard: true };
   }
+  console.log("[mediaTracks] audio transcode:", {
+    from: {
+      codec: track.codec,
+      channels: track.numberOfChannels,
+      sampleRate: track.sampleRate,
+    },
+    to: { codec, numberOfChannels, sampleRate, bitrate },
+  });
   return {
     codec,
     forceTranscode: true,
