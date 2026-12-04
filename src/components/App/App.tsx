@@ -1268,7 +1268,7 @@ export class App extends React.Component<AppProps, AppState> {
       const loaded = await this.loadFileOnVideo(
         file,
         leftVideo,
-        options?.convert ?? this.state.convertEnabled,
+        Boolean(options?.convert),
         0,
       );
       if (!loaded) {
@@ -2098,9 +2098,7 @@ export class App extends React.Component<AppProps, AppState> {
         audioTrackId={this.state.audioTrackId}
         localSetAudioTrack={this.localSetAudioTrack}
         showConvert={
-          isClientTranscodeSupported() &&
-          (isDirectVideoUrl(this.state.roomMedia) ||
-            (this.playingFileShare() && this.isLocalStreamAFile))
+          isClientTranscodeSupported() && isDirectVideoUrl(this.state.roomMedia)
         }
         convertEnabled={this.state.convertEnabled}
         localSetConvert={this.setConvertEnabled}
@@ -2131,7 +2129,6 @@ export class App extends React.Component<AppProps, AppState> {
           <FileShareModal
             closeModal={() => this.setState({ isFileShareModalOpen: false })}
             startFileShare={this.startFileShare}
-            defaultConvert={this.state.convertEnabled}
           />
         )}
         {this.state.isSubtitleModalOpen && (
