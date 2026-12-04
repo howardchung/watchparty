@@ -1394,6 +1394,7 @@ export class App extends React.Component<AppProps, AppState> {
       stream: localStream,
       masterUrl,
       publishToken,
+      eventPlaylist: this.isLocalStreamAFile,
       onError,
     });
     this.hlsPublisher = publisher;

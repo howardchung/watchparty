@@ -119,6 +119,7 @@ export interface HlsPublisherOptions {
   stream: MediaStream;
   masterUrl: string;
   publishToken: string;
+  eventPlaylist?: boolean;
   onError?: (err: Error) => void;
 }
 
@@ -143,7 +144,7 @@ export class HlsPublisher implements RelayPublisher {
       );
     }
 
-    const { stream, masterUrl, publishToken } = this.options;
+    const { stream, masterUrl, publishToken, eventPlaylist } = this.options;
     const { baseDir, query } = parseMasterUrl(masterUrl);
     const signal = this.abortController.signal;
 
@@ -210,7 +211,22 @@ export class HlsPublisher implements RelayPublisher {
         return;
       }
       const cleanName = filePath.replace(/^\.?\//, "");
-      await sendFile(cleanName, buffer, mimeType);
+      let payload: ArrayBuffer | Uint8Array = buffer;
+      if (
+        eventPlaylist &&
+        cleanName.endsWith(".m3u8") &&
+        cleanName !== "master.m3u8"
+      ) {
+        const text = new TextDecoder().decode(buffer);
+        if (!text.includes("#EXT-X-PLAYLIST-TYPE:")) {
+          const updated = text.replace(
+            "#EXT-X-TARGETDURATION:",
+            "#EXT-X-PLAYLIST-TYPE:EVENT\n#EXT-X-TARGETDURATION:",
+          );
+          payload = new TextEncoder().encode(updated);
+        }
+      }
+      await sendFile(cleanName, payload, mimeType);
     };
 
     const target = new mb.PathedTarget(
@@ -226,7 +242,7 @@ export class HlsPublisher implements RelayPublisher {
         segmentFormat: new mb.CmafOutputFormat(),
         targetDuration: HLS_SEGMENT_DURATION_SECONDS,
         live: true,
-        maxLiveSegmentCount: HLS_PLAYLIST_WINDOW,
+        maxLiveSegmentCount: eventPlaylist ? Infinity : HLS_PLAYLIST_WINDOW,
       }),
       target,
     });
