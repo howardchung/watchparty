@@ -895,7 +895,7 @@ export class App extends React.Component<AppProps, AppState> {
     socket.on("REC:getRoomState", this.handleRoomState);
     window.setInterval(() => {
       if (this.state.roomMedia) {
-        const toSend = this.getRoomTSToSet(this.Player().getCurrentTime());
+        const toSend = this.getRoomTSToSet(this.getCurrentTime());
         this.socket.emit("CMD:ts", toSend);
       }
     }, 1000);
@@ -1745,6 +1745,12 @@ export class App extends React.Component<AppProps, AppState> {
   // The duration of the media. For a live stream this is the live edge on the same timeline as the current time,
   // which is what hls.js reports as the duration. dash.js leaves it at Infinity, so use the end of the seekable range.
   // The controls and seeking math below depend on it being finite.
+  getCurrentTime = () => {
+    return (
+      this.hlsPublisher?.getCurrentTime?.() ?? this.Player().getCurrentTime()
+    );
+  };
+
   getDuration = () => {
     const relayDuration = this.hlsPublisher?.getDuration?.();
     if (relayDuration && Number.isFinite(relayDuration) && relayDuration > 0) {
@@ -1889,9 +1895,9 @@ export class App extends React.Component<AppProps, AppState> {
         e.preventDefault();
         this.roomTogglePlay();
       } else if (e.key === "ArrowRight") {
-        this.roomSeek(this.Player().getCurrentTime() + 10);
+        this.roomSeek(this.getCurrentTime() + 10);
       } else if (e.key === "ArrowLeft") {
-        this.roomSeek(this.Player().getCurrentTime() - 10);
+        this.roomSeek(this.getCurrentTime() - 10);
       } else if (e.key === "t") {
         this.localFullScreen(false);
       } else if (e.key === "f") {
@@ -2100,10 +2106,7 @@ export class App extends React.Component<AppProps, AppState> {
         muted={this.Player().isMuted()}
         volume={this.Player().getVolume()}
         subtitled={this.Player().isSubtitled()}
-        currentTime={
-          this.hlsPublisher?.getCurrentTime?.() ??
-          this.Player().getCurrentTime()
-        }
+        currentTime={this.getCurrentTime()}
         duration={this.getDuration()}
         disabled={!this.haveLock()}
         leaderTime={this.hasDuration() ? this.getLeaderTime() : undefined}

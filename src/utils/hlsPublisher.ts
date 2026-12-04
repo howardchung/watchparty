@@ -330,6 +330,7 @@ export class HlsFilePublisher implements RelayPublisher {
   private selectedAudioTrackId: number | undefined = undefined;
   private activeConversion: Conversion | null = null;
   private runAbortController: AbortController | null = null;
+  private seekTimer: number | undefined = undefined;
   private stopped = false;
   private epoch = 0;
   private mediaSequenceOffset = 0;
@@ -359,15 +360,27 @@ export class HlsFilePublisher implements RelayPublisher {
     if (this.stopped) {
       return;
     }
-    const targetTime = Math.max(0, time);
-    void this.startRun(targetTime).catch((err) => {
-      if (!this.stopped) {
-        const error = err instanceof Error ? err : new Error(String(err));
-        console.error("[hlsFilePublisher] seek restart failed:", error);
-        this.options.onError?.(error);
-        void this.stop();
+    const targetTime =
+      this.fileDuration > 0
+        ? Math.min(Math.max(0, time), this.fileDuration)
+        : Math.max(0, time);
+    // Update runStartTime immediately so consecutive ArrowRight/ArrowLeft taps accumulate cleanly
+    this.runStartTime = targetTime;
+    this.videoTimeAtRunStart = this.options.video.currentTime || 0;
+    window.clearTimeout(this.seekTimer);
+    this.seekTimer = window.setTimeout(() => {
+      if (this.stopped) {
+        return;
       }
-    });
+      void this.startRun(targetTime).catch((err) => {
+        if (!this.stopped) {
+          const error = err instanceof Error ? err : new Error(String(err));
+          console.error("[hlsFilePublisher] seek restart failed:", error);
+          this.options.onError?.(error);
+          void this.stop();
+        }
+      });
+    }, 200);
   }
 
   private async cancelCurrentRun(): Promise<void> {
@@ -667,6 +680,7 @@ export class HlsFilePublisher implements RelayPublisher {
       return;
     }
     this.stopped = true;
+    window.clearTimeout(this.seekTimer);
     await this.cancelCurrentRun();
     if (this.input) {
       this.input.dispose();
