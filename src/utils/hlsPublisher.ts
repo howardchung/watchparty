@@ -9,10 +9,11 @@ import {
 } from "./mediaTracks";
 
 export const HLS_SEGMENT_DURATION_SECONDS = 1;
+const FILE_SEGMENT_DURATION_SECONDS = 4;
 const HLS_PLAYLIST_WINDOW = 6;
 const FILE_LOOKAHEAD_SECONDS = 8;
 const VIDEO_BITRATE = 2_500_000;
-const AUDIO_BITRATE = 128_000;
+const AUDIO_BITRATE = 192_000;
 
 export interface RelayPublisher {
   start(): Promise<void>;
@@ -236,7 +237,7 @@ export class HlsPublisher implements RelayPublisher {
     const output = new mb.Output({
       format: new mb.HlsOutputFormat({
         segmentFormat: new mb.CmafOutputFormat(),
-        targetDuration: HLS_SEGMENT_DURATION_SECONDS,
+        targetDuration: FILE_SEGMENT_DURATION_SECONDS,
         live: true,
         maxLiveSegmentCount: HLS_PLAYLIST_WINDOW,
       }),
@@ -337,7 +338,7 @@ export class HlsFilePublisher implements RelayPublisher {
   private maxMediaSequenceSeen = 0;
   private runStartTime = 0;
   private videoTimeAtRunStart = 0;
-  private maxSegmentDuration = HLS_SEGMENT_DURATION_SECONDS;
+  private maxSegmentDuration = FILE_SEGMENT_DURATION_SECONDS;
 
   constructor(options: HlsFilePublisherOptions) {
     this.options = options;
@@ -566,7 +567,7 @@ export class HlsFilePublisher implements RelayPublisher {
     const output = new mb.Output({
       format: new mb.HlsOutputFormat({
         segmentFormat: new mb.CmafOutputFormat(),
-        targetDuration: HLS_SEGMENT_DURATION_SECONDS,
+        targetDuration: FILE_SEGMENT_DURATION_SECONDS,
         live: true,
         maxLiveSegmentCount: HLS_PLAYLIST_WINDOW,
         getInitPath: ({ n }) => `init-e${epoch}-${n}.m4s`,

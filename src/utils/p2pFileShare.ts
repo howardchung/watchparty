@@ -507,7 +507,7 @@ export class P2PFileBroadcaster {
     const output = new mb.Output({
       format: new mb.Mp4OutputFormat({
         fastStart: "fragmented",
-        minimumFragmentDuration: 1,
+        minimumFragmentDuration: 2,
         onFtyp: (data) => {
           ftypBox = data.slice();
         },

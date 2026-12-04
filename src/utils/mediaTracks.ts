@@ -9,7 +9,7 @@ import type {
 export type Mediabunny = typeof import("mediabunny");
 
 const MAX_VIDEO_HEIGHT = 1080;
-const DEFAULT_AUDIO_BITRATE = 128_000;
+const DEFAULT_AUDIO_BITRATE = 192_000;
 
 let ac3Promise: Promise<void> | undefined;
 export function ensureAc3Decoder(): Promise<void> {
@@ -223,9 +223,15 @@ export async function buildAudioTrackOptions(
   if (track.codec === "ac3" || track.codec === "eac3") {
     await ensureAc3Decoder();
   }
-  const canCopyAudio =
-    (track.codec === "aac" || track.codec === "opus") &&
-    (track.numberOfChannels ?? 2) <= 2;
+  const codecString = await track.getCodecParameterString();
+  const canCopyAudio = Boolean(
+    (track.codec === "aac" ||
+      (track.codec === "opus" && track.sampleRate === 48000)) &&
+      (track.numberOfChannels ?? 2) <= 2 &&
+      codecString &&
+      (typeof MediaSource === "undefined" ||
+        MediaSource.isTypeSupported(`audio/mp4; codecs="${codecString}"`)),
+  );
   if (canCopyAudio) {
     return {};
   }
@@ -233,10 +239,11 @@ export async function buildAudioTrackOptions(
     return { discard: true };
   }
   const numberOfChannels = Math.min(2, track.numberOfChannels || 2);
+  const sampleRate = 48000;
   const quality = new mb.Quality({ bitrate });
   const codec = await mb.getFirstEncodableAudioCodec(["aac", "opus"], {
     numberOfChannels,
-    sampleRate: track.sampleRate || 48000,
+    sampleRate,
     quality,
   });
   if (!codec) {
@@ -244,7 +251,9 @@ export async function buildAudioTrackOptions(
   }
   return {
     codec,
+    forceTranscode: true,
     numberOfChannels,
+    sampleRate,
     quality,
   };
 }
