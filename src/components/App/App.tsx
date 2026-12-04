@@ -453,6 +453,12 @@ export class App extends React.Component<AppProps, AppState> {
       this.localPause();
     });
     socket.on("REC:seek", (data: number) => {
+      if (this.playingFileShare() && this.hlsRelayUrl) {
+        if (!this.hlsPublisher) {
+          this.reloadHlsRelay();
+        }
+        return;
+      }
       this.localSeek(data);
     });
     socket.on("REC:playbackRate", (data: number) => {
@@ -1256,6 +1262,24 @@ export class App extends React.Component<AppProps, AppState> {
     window.watchparty.hls.attachMedia(leftVideo);
   };
 
+  reloadHlsRelay = () => {
+    if (!this.hlsRelayUrl) {
+      return;
+    }
+    const leftVideo = this.HTMLInterface.getVideoEl();
+    if (!leftVideo) {
+      return;
+    }
+    if (window.watchparty.hls) {
+      window.watchparty.hls.stopLoad();
+      window.watchparty.hls.loadSource(this.hlsRelayUrl);
+      window.watchparty.hls.attachMedia(leftVideo);
+    } else {
+      leftVideo.src = this.hlsRelayUrl;
+    }
+    this.localPlay();
+  };
+
   stopHlsRelay = () => {
     if (this.hlsRelayAbortController) {
       this.hlsRelayAbortController.abort();
@@ -1307,6 +1331,12 @@ export class App extends React.Component<AppProps, AppState> {
             onAudioTracks: (audioTracks, audioTrackId) => {
               if (this.hlsPublisher === publisher) {
                 this.setState({ audioTracks, audioTrackId });
+              }
+            },
+            onSeekReady: (targetTime) => {
+              if (this.hlsPublisher === publisher) {
+                this.reloadHlsRelay();
+                this.socket.emit("CMD:seek", targetTime);
               }
             },
             onError,
@@ -2070,7 +2100,10 @@ export class App extends React.Component<AppProps, AppState> {
         muted={this.Player().isMuted()}
         volume={this.Player().getVolume()}
         subtitled={this.Player().isSubtitled()}
-        currentTime={this.Player().getCurrentTime()}
+        currentTime={
+          this.hlsPublisher?.getCurrentTime?.() ??
+          this.Player().getCurrentTime()
+        }
         duration={this.getDuration()}
         disabled={!this.haveLock()}
         leaderTime={this.hasDuration() ? this.getLeaderTime() : undefined}

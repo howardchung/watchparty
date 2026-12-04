@@ -18,6 +18,7 @@ export interface RelayPublisher {
   start(): Promise<void>;
   stop(): Promise<void>;
   getDuration?(): number;
+  getCurrentTime?(): number;
   seekTo?(time: number): void;
   selectAudioTrack?(id: number): Promise<void>;
 }
@@ -311,6 +312,7 @@ export interface HlsFilePublisherOptions {
     tracks: AudioTrackInfo[],
     selectedId: number | undefined,
   ) => void;
+  onSeekReady?: (targetTime: number) => void;
   onError?: (err: Error) => void;
 }
 
@@ -342,6 +344,15 @@ export class HlsFilePublisher implements RelayPublisher {
 
   getDuration(): number {
     return this.fileDuration;
+  }
+
+  getCurrentTime(): number {
+    const elapsed = Math.max(
+      0,
+      (this.options.video.currentTime || 0) - this.videoTimeAtRunStart,
+    );
+    const pos = this.runStartTime + elapsed;
+    return this.fileDuration > 0 ? Math.min(pos, this.fileDuration) : pos;
   }
 
   seekTo(time: number): void {
@@ -408,7 +419,10 @@ export class HlsFilePublisher implements RelayPublisher {
       `#EXT-X-TARGETDURATION:${targetDuration}`,
     );
     if (epoch > 1) {
-      out = out.replace("#EXTINF:", "#EXT-X-DISCONTINUITY\n#EXTINF:");
+      out = out.replace(
+        /#EXT-X-MEDIA-SEQUENCE:\d+/,
+        (m) => `${m}\n#EXT-X-DISCONTINUITY-SEQUENCE:${epoch - 1}`,
+      );
     }
     return out;
   }
@@ -470,6 +484,7 @@ export class HlsFilePublisher implements RelayPublisher {
 
     const seenSegments = new Set<string>();
     const publishedDurationByPlaylist = new Map<string, number>();
+    let seekReadyFired = false;
     const sendFile = createResilientHlsUploader({
       baseDir,
       query,
@@ -523,6 +538,16 @@ export class HlsFilePublisher implements RelayPublisher {
       }
 
       await sendFile(cleanName, body, mimeType);
+      if (
+        epoch > 1 &&
+        !seekReadyFired &&
+        cleanName.endsWith(".m3u8") &&
+        cleanName !== "master.m3u8"
+      ) {
+        seekReadyFired = true;
+        this.videoTimeAtRunStart = 0;
+        this.options.onSeekReady?.(this.runStartTime);
+      }
     };
 
     const output = new mb.Output({
