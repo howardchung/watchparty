@@ -21,6 +21,7 @@ import {
 } from "../../utils/utils";
 import { UserMenu } from "../UserMenu/UserMenu";
 import { MetadataContext } from "../../MetadataContext";
+import { WebRTCPeer, type SignalMessage } from "../../utils/webrtcPeer";
 import {
   IconDotsVertical,
   IconMicrophone,
@@ -88,9 +89,8 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
 
   socket = this.props.socket;
 
+  private peers = new Map<string, WebRTCPeer>();
   private remoteStreams = new Map<string, MediaStream>();
-  private pendingIceCandidates = new Map<string, RTCIceCandidateInit[]>();
-  private peerSignalQueues = new Map<string, Promise<void>>();
   private audioContext: AudioContext | null = null;
   private analysers = new Map<string, AnalyserEntry>();
   private speakingInterval: number | null = null;
@@ -313,50 +313,26 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
     this.audioContext = null;
   };
 
-  private enqueuePeerSignal = (peerId: string, task: () => Promise<void>) => {
-    const prev = this.peerSignalQueues.get(peerId) ?? Promise.resolve();
-    const next = prev
-      .then(task)
-      .catch((err) => {
-        console.warn("[VideoChat] signal error for", peerId, err);
-      });
-    this.peerSignalQueues.set(peerId, next);
-  };
-
-  private flushPendingIce = async (peerId: string, pc: RTCPeerConnection) => {
-    const queued = this.pendingIceCandidates.get(peerId);
-    if (!queued || queued.length === 0) {
-      return;
-    }
-    this.pendingIceCandidates.delete(peerId);
-    for (const candidate of queued) {
-      try {
-        await pc.addIceCandidate(new RTCIceCandidate(candidate));
-      } catch (e) {
-        console.warn("[VideoChat] addIceCandidate failed:", e);
-      }
-    }
-  };
-
-  private ensurePeerConnection = async (
+  private ensurePeer = async (
     id: string,
     cachedIceServers?: RTCIceServer[],
-  ): Promise<RTCPeerConnection | null> => {
+  ): Promise<WebRTCPeer | null> => {
     const ourStream = window.watchparty.ourStream;
     if (!ourStream) {
       return null;
     }
     const videoPCs = window.watchparty.videoPCs;
-    const existing = videoPCs[id];
+    const existing = this.peers.get(id);
     if (
       existing &&
-      existing.connectionState !== "failed" &&
-      existing.connectionState !== "closed"
+      existing.pc.connectionState !== "failed" &&
+      existing.pc.connectionState !== "closed"
     ) {
       return existing;
     }
     if (existing) {
       existing.close();
+      this.peers.delete(id);
       delete videoPCs[id];
     }
 
@@ -364,26 +340,91 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
     if (!window.watchparty.ourStream) {
       return null;
     }
-    // Re-check after await in case another call created it concurrently
-    if (videoPCs[id]) {
-      return videoPCs[id];
+    const concurrent = this.peers.get(id);
+    if (concurrent) {
+      return concurrent;
     }
 
     const selfId = getOrCreateClientId();
     const isOfferer = selfId < id;
-    const pc = new RTCPeerConnection({ iceServers });
-    videoPCs[id] = pc;
+    const peer = new WebRTCPeer({
+      iceServers,
+      isOfferer,
+      isPolite: !isOfferer,
+      sendSignal: (msg) => this.sendSignal(id, msg),
+      onTrack: (event: RTCTrackEvent) => {
+        let stream = this.remoteStreams.get(id);
+        if (event.streams[0]) {
+          stream = event.streams[0];
+        } else {
+          if (!stream) {
+            stream = new MediaStream();
+          }
+          if (!stream.getTracks().includes(event.track)) {
+            stream.addTrack(event.track);
+          }
+        }
+        this.remoteStreams.set(id, stream);
+        this.attachStreamToElement(id, stream);
+        if (event.track.kind === "audio") {
+          this.trackAudioForSpeaking(id, stream);
+        }
+      },
+      onBeforeAnswer: async (pc) => {
+        // Attach our local tracks to the transceivers created by the remote offer
+        const currentStream = window.watchparty.ourStream;
+        if (!currentStream) {
+          return;
+        }
+        const audioTrack = currentStream.getAudioTracks()[0] ?? null;
+        const videoTrack = currentStream.getVideoTracks()[0] ?? null;
+        for (const t of pc.getTransceivers()) {
+          const kind = t.receiver.track?.kind;
+          if (kind === "audio") {
+            t.direction = "sendrecv";
+            if (t.sender.track !== audioTrack) {
+              await t.sender.replaceTrack(audioTrack);
+            }
+            t.sender.setStreams?.(currentStream);
+          } else if (kind === "video") {
+            t.direction = "sendrecv";
+            if (t.sender.track !== videoTrack) {
+              await t.sender.replaceTrack(videoTrack);
+            }
+            t.sender.setStreams?.(currentStream);
+          }
+        }
+      },
+      onNegotiated: (pc) => {
+        const videoSender = pc
+          .getSenders()
+          .find((s) => s.track?.kind === "video");
+        if (videoSender) {
+          void this.capVideoBitrate(videoSender);
+        }
+      },
+      onFailed: () => {
+        if (this.peers.get(id) === peer) {
+          peer.close();
+          this.peers.delete(id);
+          delete videoPCs[id];
+          void this.updateWebRTC();
+        }
+      },
+    });
+    this.peers.set(id, peer);
+    videoPCs[id] = peer.pc;
 
     if (isOfferer) {
       const currentStream = window.watchparty.ourStream;
       const audioTrack = currentStream.getAudioTracks()[0] ?? null;
       const videoTrack = currentStream.getVideoTracks()[0] ?? null;
 
-      pc.addTransceiver(audioTrack ?? "audio", {
+      peer.pc.addTransceiver(audioTrack ?? "audio", {
         direction: "sendrecv",
         streams: [currentStream],
       });
-      const videoTransceiver = pc.addTransceiver(videoTrack ?? "video", {
+      const videoTransceiver = peer.pc.addTransceiver(videoTrack ?? "video", {
         direction: "sendrecv",
         streams: [currentStream],
       });
@@ -392,165 +433,17 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
       }
     }
 
-    pc.onicecandidate = (event) => {
-      if (event.candidate) {
-        this.sendSignal(id, { ice: event.candidate });
-      }
-    };
-
-    pc.ontrack = (event: RTCTrackEvent) => {
-      let stream = this.remoteStreams.get(id);
-      if (event.streams[0]) {
-        stream = event.streams[0];
-      } else {
-        if (!stream) {
-          stream = new MediaStream();
-        }
-        if (!stream.getTracks().includes(event.track)) {
-          stream.addTrack(event.track);
-        }
-      }
-      this.remoteStreams.set(id, stream);
-      this.attachStreamToElement(id, stream);
-      if (event.track.kind === "audio") {
-        this.trackAudioForSpeaking(id, stream);
-      }
-    };
-
-    pc.oniceconnectionstatechange = () => {
-      if (pc.iceConnectionState === "failed") {
-        if (isOfferer && pc.signalingState === "stable") {
-          void this.sendOffer(id, pc, true);
-        } else if (pc.connectionState === "failed") {
-          pc.close();
-          if (videoPCs[id] === pc) {
-            delete videoPCs[id];
-          }
-          void this.updateWebRTC();
-        }
-      }
-    };
-
-    if (isOfferer) {
-      pc.onnegotiationneeded = () => {
-        this.enqueuePeerSignal(id, async () => {
-          if (videoPCs[id] !== pc || pc.signalingState !== "stable") {
-            return;
-          }
-          await this.sendOffer(id, pc, false);
-        });
-      };
-    }
-
-    return pc;
+    return peer;
   };
 
-  private sendOffer = async (
-    id: string,
-    pc: RTCPeerConnection,
-    iceRestart: boolean,
-  ) => {
-    try {
-      const offer = await pc.createOffer(
-        iceRestart ? { iceRestart: true } : undefined,
-      );
-      if (pc.signalingState !== "stable") {
-        return;
-      }
-      await pc.setLocalDescription(offer);
-      this.sendSignal(id, { sdp: pc.localDescription });
-    } catch (e) {
-      console.warn("[VideoChat] createOffer failed:", e);
-    }
-  };
-
-  handleSignal = (data: any) => {
+  handleSignal = (data: { msg?: SignalMessage; from?: string }) => {
     const msg = data?.msg;
-    const from = data?.from as string | undefined;
+    const from = data?.from;
     if (!msg || !from || !window.watchparty.ourStream) {
       return;
     }
-
-    this.enqueuePeerSignal(from, async () => {
-      if (!window.watchparty.ourStream) {
-        return;
-      }
-      const pc = await this.ensurePeerConnection(from);
-      if (!pc) {
-        return;
-      }
-
-      if (msg.ice !== undefined) {
-        if (pc.remoteDescription && pc.remoteDescription.type) {
-          try {
-            await pc.addIceCandidate(new RTCIceCandidate(msg.ice));
-          } catch (e) {
-            console.warn("[VideoChat] addIceCandidate failed:", e);
-          }
-        } else {
-          const queue = this.pendingIceCandidates.get(from) ?? [];
-          queue.push(msg.ice);
-          this.pendingIceCandidates.set(from, queue);
-        }
-      } else if (msg.sdp && msg.sdp.type === "offer") {
-        const selfId = getOrCreateClientId();
-        const isPolite = selfId > from;
-        if (pc.signalingState !== "stable") {
-          if (!isPolite) {
-            // Impolite peer ignores colliding offer
-            return;
-          }
-          await pc.setLocalDescription({ type: "rollback" });
-        }
-        await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
-        await this.flushPendingIce(from, pc);
-
-        // Attach our local tracks to the transceivers created by the remote offer
-        const currentStream = window.watchparty.ourStream;
-        if (currentStream) {
-          const audioTrack = currentStream.getAudioTracks()[0] ?? null;
-          const videoTrack = currentStream.getVideoTracks()[0] ?? null;
-          for (const t of pc.getTransceivers()) {
-            const kind = t.receiver.track?.kind;
-            if (kind === "audio") {
-              t.direction = "sendrecv";
-              if (t.sender.track !== audioTrack) {
-                await t.sender.replaceTrack(audioTrack);
-              }
-              t.sender.setStreams?.(currentStream);
-            } else if (kind === "video") {
-              t.direction = "sendrecv";
-              if (t.sender.track !== videoTrack) {
-                await t.sender.replaceTrack(videoTrack);
-              }
-              t.sender.setStreams?.(currentStream);
-            }
-          }
-        }
-
-        const answer = await pc.createAnswer();
-        await pc.setLocalDescription(answer);
-        this.sendSignal(from, { sdp: pc.localDescription });
-        // Re-apply video bitrate cap once negotiated
-        const videoSender = pc
-          .getSenders()
-          .find((s) => s.track?.kind === "video");
-        if (videoSender) {
-          void this.capVideoBitrate(videoSender);
-        }
-      } else if (msg.sdp && msg.sdp.type === "answer") {
-        if (pc.signalingState !== "have-local-offer") {
-          return;
-        }
-        await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
-        await this.flushPendingIce(from, pc);
-        const videoSender = pc
-          .getSenders()
-          .find((s) => s.track?.kind === "video");
-        if (videoSender) {
-          void this.capVideoBitrate(videoSender);
-        }
-      }
+    void this.ensurePeer(from).then((peer) => {
+      peer?.handleSignal(msg);
     });
   };
 
@@ -615,13 +508,12 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
       track.stop();
     });
     window.watchparty.ourStream = undefined;
+    this.peers.forEach((peer) => peer.close());
+    this.peers.clear();
     Object.keys(videoPCs).forEach((key) => {
-      videoPCs[key].close();
       delete videoPCs[key];
     });
     this.remoteStreams.clear();
-    this.pendingIceCandidates.clear();
-    this.peerSignalQueues.clear();
     this.teardownAudioMonitor();
     this.setState({ inCall: false, speakingIds: {} });
     this.socket.emit("CMD:leaveVideo");
@@ -827,16 +719,15 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
     const activeIds = new Set(
       this.props.participants.filter((p) => p.isVideoChat).map((p) => p.id),
     );
-    Object.entries(videoPCs).forEach(([key, pc]) => {
+    for (const [key, peer] of this.peers.entries()) {
       if (!activeIds.has(key)) {
-        pc.close();
+        peer.close();
+        this.peers.delete(key);
         delete videoPCs[key];
         this.remoteStreams.delete(key);
-        this.pendingIceCandidates.delete(key);
-        this.peerSignalQueues.delete(key);
         this.untrackAudioForSpeaking(key);
       }
-    });
+    }
 
     for (const user of this.props.participants) {
       const id = user.id;
@@ -847,8 +738,8 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
         this.attachStreamToElement(selfId, ourStream);
         continue;
       }
-      if (!videoPCs[id]) {
-        await this.ensurePeerConnection(id, rtcIceServers);
+      if (!this.peers.has(id)) {
+        await this.ensurePeer(id, rtcIceServers);
       }
     }
   };

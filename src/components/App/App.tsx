@@ -60,6 +60,7 @@ import {
   isHlsPublishSupported,
   type RelayPublisher,
 } from "../../utils/hlsPublisher";
+import { WebRTCPeer, type SignalMessage } from "../../utils/webrtcPeer";
 import firebase from "firebase/compat/app";
 import { SubtitleModal } from "../Modal/SubtitleModal";
 import { HTML } from "./HTML";
@@ -301,8 +302,8 @@ export class App extends React.Component<AppProps, AppState> {
   transcoder?: ClientTranscoder;
   p2pFileBroadcaster?: P2PFileBroadcaster;
   p2pFileReceiver?: P2PFileReceiver;
-  publisherConns: PCDict = {};
-  consumerConn?: RTCPeerConnection;
+  publisherConns: Record<string, WebRTCPeer> = {};
+  consumerConn?: WebRTCPeer;
   progressUpdater?: number;
   heartbeat: number | undefined = undefined;
   YouTubeInterface: YouTube = new YouTube(null);
@@ -867,55 +868,21 @@ export class App extends React.Component<AppProps, AppState> {
     });
     socket.on(
       "signalSS",
-      async (data: {
-        msg: { ice: any; sdp: any };
-        from: string;
-        sharer: boolean;
-      }) => {
+      async (data: { msg: SignalMessage; from: string; sharer: boolean }) => {
         config.NODE_ENV === "development" && console.log(data);
-        // Handle messages received from signaling server
         const msg = data.msg;
         const from = data.from;
-        // Determine whether the message came from the sharer or the sharee
-        const pc = (
-          data.sharer ? this.consumerConn : this.publisherConns[from]
-        ) as RTCPeerConnection;
-        if (msg.ice !== undefined) {
-          pc.addIceCandidate(new RTCIceCandidate(msg.ice));
-        } else if (msg.sdp && msg.sdp.type === "offer") {
-          // console.log('offer');
-          // TODO Currently ios/Safari cannot handle this property, so remove it from the offer
-          const _sdp = msg.sdp.sdp
-            .split("\n")
-            .filter((line: string) => {
-              return line.trim() !== "a=extmap-allow-mixed";
-            })
-            .join("\n");
-          msg.sdp.sdp = _sdp;
-          await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
-          const answer = await pc.createAnswer();
-          // Allow stereo audio
-          answer.sdp = answer.sdp?.replace(
-            "useinbandfec=1",
-            "useinbandfec=1; stereo=1; maxaveragebitrate=510000",
-          );
-          // console.log(answer.sdp);
-          // Allow multichannel audio if Chromium
-          //@ts-expect-error
-          const isChromium = Boolean(window.chrome);
-          if (isChromium) {
-            answer.sdp = answer.sdp
-              ?.replace("opus/48000/2", "multiopus/48000/6")
-              .replace(
-                "useinbandfec=1",
-                "channel_mapping=0,4,1,2,3,5; num_streams=4; coupled_streams=2;maxaveragebitrate=510000;minptime=10;useinbandfec=1",
-              );
-          }
-          await pc.setLocalDescription(answer);
-          this.sendSignalSS(from, { sdp: pc.localDescription }, !data.sharer);
-        } else if (msg.sdp && msg.sdp.type === "answer") {
-          pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+        if (!msg || !from) {
+          return;
         }
+        // If an offer/ICE arrives from the sharer before setupRTCConnections finishes, initialize consumerConn first
+        if (data.sharer && !this.consumerConn && !this.isLocalStreamAFile) {
+          await this.setupRTCConnections();
+        }
+        const peer = data.sharer
+          ? this.consumerConn
+          : this.publisherConns[from];
+        peer?.handleSignal(msg);
       },
     );
     socket.on("REC:getRoomState", this.handleRoomState);
@@ -1568,28 +1535,29 @@ export class App extends React.Component<AppProps, AppState> {
           return;
         }
         if (!this.publisherConns[id]) {
-          // Set up the RTCPeerConnection for sharing media to each member
-          const pc = new RTCPeerConnection({ iceServers: rtcIceServers });
-          this.publisherConns[id] = pc;
-          pc.onicecandidate = (event) => {
-            // We generated an ICE candidate, send it to peer
-            if (event.candidate) {
-              this.sendSignalSS(id, { ice: event.candidate }, true);
-            }
-          };
-          pc.onnegotiationneeded = async () => {
-            // Start connection for peer's video
-            const offer = await pc.createOffer();
-            await pc.setLocalDescription(offer);
-            this.sendSignalSS(id, { sdp: pc.localDescription }, true);
-          };
+          // Set up the WebRTCPeer for sharing media to each member
+          const peer = new WebRTCPeer({
+            iceServers: rtcIceServers,
+            isOfferer: true,
+            isPolite: false,
+            sendSignal: (msg) => this.sendSignalSS(id, msg, true),
+            onFailed: () => {
+              if (this.publisherConns[id] === peer) {
+                peer.close();
+                delete this.publisherConns[id];
+                this.p2pFileBroadcaster?.removePeer(id);
+                void this.setupRTCConnections();
+              }
+            },
+          });
+          this.publisherConns[id] = peer;
           if (useDataChannelFile && this.p2pFileBroadcaster) {
-            const dc = pc.createDataChannel(P2P_FILESHARE_CHANNEL);
+            const dc = peer.pc.createDataChannel(P2P_FILESHARE_CHANNEL);
             this.p2pFileBroadcaster.addPeer(id, dc);
           } else {
             this.localStreamToPublish?.getTracks().forEach((track) => {
               if (this.localStreamToPublish != null) {
-                pc.addTrack(track, this.localStreamToPublish);
+                peer.pc.addTrack(track, this.localStreamToPublish);
               }
             });
           }
@@ -1600,37 +1568,57 @@ export class App extends React.Component<AppProps, AppState> {
     // If screensharing, sharer also does this
     // If filesharing, sharer does not do this since we use leftVideo
     if (sharer && !this.consumerConn && !this.isLocalStreamAFile) {
-      const pc = new RTCPeerConnection({ iceServers: rtcIceServers });
-      this.consumerConn = pc;
-      pc.onicecandidate = (event) => {
-        // We generated an ICE candidate, send it to sharer
-        if (event.candidate) {
-          this.sendSignalSS(sharer.id, { ice: event.candidate });
-        }
-      };
-      pc.ontrack = (event: RTCTrackEvent) => {
-        // Mount the stream from sharer
-        // console.log(stream);
-        const leftVideo = this.HTMLInterface.getVideoEl();
-        if (leftVideo) {
-          leftVideo.src = "";
-          leftVideo.srcObject = event.streams[0];
-          this.localPlay();
-        }
-      };
-      pc.ondatachannel = (event: RTCDataChannelEvent) => {
-        if (event.channel.label === P2P_FILESHARE_CHANNEL) {
+      const peer = new WebRTCPeer({
+        iceServers: rtcIceServers,
+        isOfferer: false,
+        isPolite: true,
+        sendSignal: (msg) => this.sendSignalSS(sharer.id, msg),
+        transformRemoteOffer: (sdp) =>
+          // iOS/Safari cannot handle a=extmap-allow-mixed in remote offers
+          sdp
+            .split("\n")
+            .filter((line) => line.trim() !== "a=extmap-allow-mixed")
+            .join("\n"),
+        transformLocalAnswer: (sdp) => {
+          // Allow stereo audio (and multichannel audio on Chromium)
+          let out = sdp.replace(
+            "useinbandfec=1",
+            "useinbandfec=1; stereo=1; maxaveragebitrate=510000",
+          );
+          //@ts-expect-error
+          if (Boolean(window.chrome)) {
+            out = out
+              .replace("opus/48000/2", "multiopus/48000/6")
+              .replace(
+                "useinbandfec=1",
+                "channel_mapping=0,4,1,2,3,5; num_streams=4; coupled_streams=2;maxaveragebitrate=510000;minptime=10;useinbandfec=1",
+              );
+          }
+          return out;
+        },
+        onTrack: (event: RTCTrackEvent) => {
           const leftVideo = this.HTMLInterface.getVideoEl();
           if (leftVideo) {
-            this.p2pFileReceiver?.destroy();
-            this.p2pFileReceiver = new P2PFileReceiver(
-              leftVideo,
-              event.channel,
-              () => this.localPlay(),
-            );
+            leftVideo.src = "";
+            leftVideo.srcObject = event.streams[0];
+            this.localPlay();
           }
-        }
-      };
+        },
+        onDataChannel: (event: RTCDataChannelEvent) => {
+          if (event.channel.label === P2P_FILESHARE_CHANNEL) {
+            const leftVideo = this.HTMLInterface.getVideoEl();
+            if (leftVideo) {
+              this.p2pFileReceiver?.destroy();
+              this.p2pFileReceiver = new P2PFileReceiver(
+                leftVideo,
+                event.channel,
+                () => this.localPlay(),
+              );
+            }
+          }
+        },
+      });
+      this.consumerConn = peer;
     }
   };
 
