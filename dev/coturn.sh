@@ -1,15 +1,21 @@
 #!/bin/bash
+set -euo pipefail
+
+TURN_USERNAME="${TURN_USERNAME:-username}"
+TURN_PASSWORD="${TURN_PASSWORD:-password}"
+TURN_REALM="${TURN_REALM:-watchparty}"
 
 # install docker
-curl -fsSL https://get.docker.com | sh
+if ! command -v docker >/dev/null 2>&1; then
+  curl -fsSL https://get.docker.com | sh
+fi
 
 # coturn
-docker run -d --network=host --name=coturn coturn/coturn \
+docker rm -f coturn 2>/dev/null || true
+docker run -d --restart=unless-stopped --network=host --name=coturn coturn/coturn \
   -n --log-file=stdout \
   --lt-cred-mech --fingerprint \
   --no-multicast-peers --no-cli \
   --no-tlsv1 --no-tlsv1_1 \
-  --realm=watchparty \
-# doesn't actually work, manually docker exec bash and run the add
-docker exec -it --user nobody coturn "bash -c 'turnadmin --add -u username -p password -r watchparty'"
-
+  --realm="${TURN_REALM}" \
+  --user="${TURN_USERNAME}:${TURN_PASSWORD}"
