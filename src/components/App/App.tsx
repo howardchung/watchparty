@@ -4,6 +4,7 @@ import io, { Socket } from "socket.io-client";
 import {
   formatSpeed,
   getIceServers,
+  setIceServersRoomId,
   isMobile,
   serverPath,
   testAutoplay,
@@ -375,6 +376,7 @@ export class App extends React.Component<AppProps, AppState> {
   };
 
   join = async (roomId: string) => {
+    setIceServersRoomId(roomId);
     const password = getSavedPasswords()[roomId] ?? "";
     const response = await fetch(serverPath + "/resolveShard" + roomId);
     const shard = Number(await response.text()) || "";

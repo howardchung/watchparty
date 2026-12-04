@@ -55,11 +55,11 @@ const defaults = {
   DISCORD_ADMIN_BOT_SUB_ROLE_ID: "722202622345609246", // Optional, ID of subscriber role
   VBROWSER_ADMIN_KEY: "", // Optional, the key to hit admin endpoints on the vbrowser
   OPENSUBTITLES_KEY: "", // Optional, key to OpenSubtitles API
-  CLOUDFLARE_TURN_KEY_ID: "", // Optional, Cloudflare Realtime TURN key ID for ephemeral TURN credentials
-  CLOUDFLARE_TURN_API_TOKEN: "", // Optional, Cloudflare Realtime TURN API token
-  CUSTOM_TURN_URL: "", // Optional, custom TURN server URL (e.g. turn:host:3478) load-balanced 50/50 with Cloudflare TURN
-  CUSTOM_TURN_USERNAME: "", // Optional, username for the custom TURN server
-  CUSTOM_TURN_CREDENTIAL: "", // Optional, credential/password for the custom TURN server
+  CLOUDFLARE_TURN_KEY_ID: "", // Optional, Cloudflare Realtime TURN key ID for ephemeral TURN credentials (used for sub rooms)
+  CLOUDFLARE_TURN_API_TOKEN: "", // Optional, Cloudflare Realtime TURN API token (used for sub rooms)
+  CUSTOM_TURN_URL: "turn:78.46.221.83:3478", // Optional, public TURN server URL used for free rooms (and fallback)
+  CUSTOM_TURN_USERNAME: "username", // Optional, username for the custom TURN server
+  CUSTOM_TURN_CREDENTIAL: "password", // Optional, credential/password for the custom TURN server
 };
 
 export default {

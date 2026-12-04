@@ -195,16 +195,32 @@ const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
 
 const ICE_REFRESH_BUFFER_MS = 5 * 60 * 1000;
 
-let cachedIceServers: { servers: RTCIceServer[]; expiresAt: number } | null =
-  null;
+let currentIceRoomId: string | null = null;
+let cachedIceServers: {
+  roomId: string | null;
+  servers: RTCIceServer[];
+  expiresAt: number;
+} | null = null;
 let inflightIceServers: Promise<RTCIceServer[]> | null = null;
 
+export const setIceServersRoomId = (roomId: string | null) => {
+  if (currentIceRoomId !== roomId) {
+    currentIceRoomId = roomId;
+    cachedIceServers = null;
+    inflightIceServers = null;
+  }
+};
+
 export const iceServers = (): RTCIceServer[] =>
-  cachedIceServers?.servers ?? DEFAULT_ICE_SERVERS;
+  cachedIceServers?.roomId === currentIceRoomId
+    ? cachedIceServers.servers
+    : DEFAULT_ICE_SERVERS;
 
 export const getIceServers = async (): Promise<RTCIceServer[]> => {
+  const roomId = currentIceRoomId;
   if (
     cachedIceServers &&
+    cachedIceServers.roomId === roomId &&
     Date.now() < cachedIceServers.expiresAt - ICE_REFRESH_BUFFER_MS
   ) {
     return cachedIceServers.servers;
@@ -212,7 +228,8 @@ export const getIceServers = async (): Promise<RTCIceServer[]> => {
   if (inflightIceServers) {
     return inflightIceServers;
   }
-  inflightIceServers = fetch(serverPath + "/iceServers")
+  const query = roomId ? `?roomId=${encodeURIComponent(roomId)}` : "";
+  inflightIceServers = fetch(serverPath + "/iceServers" + query)
     .then(async (resp) => {
       if (!resp.ok) {
         throw new Error(`HTTP ${resp.status}`);
@@ -228,12 +245,16 @@ export const getIceServers = async (): Promise<RTCIceServer[]> => {
         typeof data.expiresAt === "number"
           ? data.expiresAt
           : Date.now() + 60 * 60 * 1000;
-      cachedIceServers = { servers: data.iceServers, expiresAt };
+      if (currentIceRoomId === roomId) {
+        cachedIceServers = { roomId, servers: data.iceServers, expiresAt };
+      }
       return data.iceServers;
     })
     .catch((err) => {
       console.warn("Failed to fetch /iceServers, falling back to STUN:", err);
-      return cachedIceServers?.servers ?? DEFAULT_ICE_SERVERS;
+      return cachedIceServers?.roomId === roomId
+        ? cachedIceServers.servers
+        : DEFAULT_ICE_SERVERS;
     })
     .finally(() => {
       inflightIceServers = null;

@@ -141,8 +141,23 @@ app.get("/ping", (_req, res) => {
   res.json("pong");
 });
 
-app.get("/iceServers", async (_req, res) => {
-  const result = await getIceServers();
+app.get("/iceServers", async (req, res) => {
+  let isSubRoom = false;
+  const rawRoomId =
+    typeof req.query.roomId === "string" ? req.query.roomId.trim() : "";
+  if (rawRoomId && postgres) {
+    const roomId = rawRoomId.startsWith("/") ? rawRoomId : "/" + rawRoomId;
+    try {
+      const result = await postgres.query(
+        `SELECT "isSubRoom" FROM room WHERE "roomId" = $1`,
+        [roomId],
+      );
+      isSubRoom = Boolean(result.rows[0]?.isSubRoom);
+    } catch (e) {
+      console.warn("[iceServers] Failed to check room sub status:", e);
+    }
+  }
+  const result = await getIceServers(isSubRoom);
   res.setHeader("Cache-Control", "no-store");
   res.json(result);
 });

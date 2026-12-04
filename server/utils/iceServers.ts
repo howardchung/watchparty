@@ -83,17 +83,15 @@ export async function fetchCloudflareIceServers(
   };
 }
 
-export async function getIceServers(): Promise<IceServersResponse> {
+export async function getIceServers(
+  isSubRoom = false,
+): Promise<IceServersResponse> {
   const keyId = config.CLOUDFLARE_TURN_KEY_ID;
   const apiToken = config.CLOUDFLARE_TURN_API_TOKEN;
   const customTurn = getCustomTurnServer();
 
-  if (!keyId || !apiToken) {
-    return buildCustomIceServers(customTurn);
-  }
-
-  // Load-balance 50/50 between Cloudflare TURN and our custom TURN server when both are configured
-  if (customTurn && Math.random() < 0.5) {
+  // Free rooms use the public custom TURN server; sub rooms use Cloudflare TURN
+  if (!isSubRoom || !keyId || !apiToken) {
     return buildCustomIceServers(customTurn);
   }
 
