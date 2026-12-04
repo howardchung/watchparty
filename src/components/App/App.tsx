@@ -294,6 +294,7 @@ export class App extends React.Component<AppProps, AppState> {
   hlsPublisher: RelayPublisher | null = null;
   hlsPublishTokens = new Map<string, string>();
   hlsRelayUrl: string | null = null;
+  hlsStartPosition = -1;
   hlsRelayAbortController: AbortController | null = null;
   ytDebounce = true;
   localStreamToPublish?: MediaStream;
@@ -1230,15 +1231,23 @@ export class App extends React.Component<AppProps, AppState> {
     }
   };
 
-  loadHlsSource = async (leftVideo: HTMLMediaElement, src: string) => {
+  loadHlsSource = async (
+    leftVideo: HTMLMediaElement,
+    src: string,
+    startPosition = -1,
+  ) => {
     if (!window.MediaSource) {
       leftVideo.src = src;
       return;
     }
+    this.hlsStartPosition = startPosition;
     if (!window.watchparty.hls) {
       const Hls = (await import("hls.js")).default;
-      const hls = new Hls({ liveSyncDurationCount: 1 });
+      const hls = new Hls({ liveSyncDurationCount: 1, autoStartLoad: false });
       let networkRetries = 0;
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        hls.startLoad(this.hlsStartPosition);
+      });
       hls.on(Hls.Events.LEVEL_LOADED, (_, data) => {
         networkRetries = 0;
         const isLiveStream = data.details.live;
@@ -1270,6 +1279,8 @@ export class App extends React.Component<AppProps, AppState> {
     if (!leftVideo) {
       return;
     }
+    // Sharer starts at 0 of the new seeked epoch; viewers jump to the live edge
+    this.hlsStartPosition = this.hlsPublisher ? 0 : -1;
     if (window.watchparty.hls) {
       window.watchparty.hls.stopLoad();
       window.watchparty.hls.loadSource(this.hlsRelayUrl);
@@ -1374,7 +1385,7 @@ export class App extends React.Component<AppProps, AppState> {
   };
 
   // Play a live HLS relay stream from WatchParty's Express server
-  subscribeHlsRelay = async (hlsPath: string) => {
+  subscribeHlsRelay = async (hlsPath: string, startPosition = -1) => {
     const hlsUrl = serverPath + hlsPath;
     if (this.hlsRelayUrl === hlsUrl) {
       return;
@@ -1428,7 +1439,7 @@ export class App extends React.Component<AppProps, AppState> {
     }
     leftVideo.srcObject = null;
 
-    await this.loadHlsSource(leftVideo, hlsUrl);
+    await this.loadHlsSource(leftVideo, hlsUrl, startPosition);
     if (abortController.signal.aborted || this.hlsRelayUrl !== hlsUrl) {
       return;
     }
@@ -1498,12 +1509,12 @@ export class App extends React.Component<AppProps, AppState> {
         ) {
           await this.publishHlsRelay(hlsPath);
         }
-        // For fileshare, display our own HLS relay stream on leftVideo just like a viewer
+        // For fileshare, display our own HLS relay stream starting from 0 (not the live edge)
         if (this.isLocalStreamAFile) {
-          await this.subscribeHlsRelay(hlsPath);
+          await this.subscribeHlsRelay(hlsPath, 0);
         }
       } else {
-        await this.subscribeHlsRelay(hlsPath);
+        await this.subscribeHlsRelay(hlsPath, -1);
       }
       return;
     }
