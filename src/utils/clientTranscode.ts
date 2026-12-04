@@ -353,7 +353,7 @@ export class ClientTranscoder {
     const output = new mb.Output({
       format: new mb.Mp4OutputFormat({
         fastStart: "fragmented",
-        minimumFragmentDuration: 1,
+        minimumFragmentDuration: 2,
       }),
       target: new mb.AppendOnlyStreamTarget(writable),
     });
