@@ -1283,8 +1283,7 @@ export class App extends React.Component<AppProps, AppState> {
       let networkRetries = 0;
       hls.on(Hls.Events.LEVEL_LOADED, (_, data) => {
         networkRetries = 0;
-        const isLiveStream =
-          data.details.live && !this.state.roomMedia.startsWith("fileshare://");
+        const isLiveStream = data.details.live;
         this.setState({ isLiveStream });
         console.log("HLS level loaded: isLive %s", isLiveStream);
       });
