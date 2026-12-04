@@ -290,6 +290,7 @@ export class App extends React.Component<AppProps, AppState> {
   hlsRelayAbortController: AbortController | null = null;
   ytDebounce = true;
   localStreamToPublish?: MediaStream;
+  localFile?: File;
   localFileObjectUrl?: string;
   isLocalStreamAFile = false;
   transcoder?: ClientTranscoder;
@@ -1145,6 +1146,89 @@ export class App extends React.Component<AppProps, AppState> {
 
   // Plays a local File on leftVideo (natively or via ClientTranscoder if unsupported) and
   // captures its MediaStream so file sharing uses the exact same P2P/Relay pipeline as screenshare.
+  loadFileOnVideo = async (
+    file: File,
+    leftVideo: HTMLVideoElement,
+    useConvert: boolean,
+    startTime = 0,
+  ): Promise<boolean> => {
+    const startWithTranscoder = async () => {
+      const transcoder = this.createTranscoder(
+        file,
+        leftVideo,
+        startTime,
+        (err) => {
+          if (this.transcoder === transcoder) {
+            this.showError(`File playback failed: ${err.message}`);
+            this.stopPublishingLocalStream();
+          }
+        },
+      );
+      await transcoder.start();
+    };
+
+    if (useConvert && isClientTranscodeSupported()) {
+      await startWithTranscoder();
+      return true;
+    }
+
+    const objectUrl = URL.createObjectURL(file);
+    this.localFileObjectUrl = objectUrl;
+    const nativeLoaded = await new Promise<boolean>((resolve) => {
+      const cleanup = () => {
+        leftVideo.removeEventListener("loadedmetadata", onLoaded);
+        leftVideo.removeEventListener("error", onError);
+      };
+      const onLoaded = () => {
+        cleanup();
+        resolve(true);
+      };
+      const onError = () => {
+        cleanup();
+        resolve(false);
+      };
+      leftVideo.addEventListener("loadedmetadata", onLoaded);
+      leftVideo.addEventListener("error", onError);
+      leftVideo.srcObject = null;
+      leftVideo.src = objectUrl;
+      leftVideo.load();
+    });
+    if (nativeLoaded) {
+      if (startTime > 0) {
+        leftVideo.currentTime = startTime;
+      }
+      return true;
+    }
+
+    URL.revokeObjectURL(objectUrl);
+    this.localFileObjectUrl = undefined;
+    if (!isClientTranscodeSupported()) {
+      this.showError(
+        "Your browser can't play this file format and doesn't support client-side conversion.",
+      );
+      return false;
+    }
+    await startWithTranscoder();
+    return true;
+  };
+
+  captureVideoStream = async (
+    leftVideo: HTMLVideoElement & {
+      captureStream?: () => MediaStream;
+      mozCaptureStream?: () => MediaStream;
+    },
+  ): Promise<MediaStream> => {
+    await leftVideo.play().catch(() => {});
+    const stream = leftVideo.captureStream
+      ? leftVideo.captureStream()
+      : leftVideo.mozCaptureStream!();
+    // Brief yield so captureStream() attaches its audio track alongside the video track
+    if (stream.getAudioTracks().length === 0) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return stream;
+  };
+
   startFileShare = async (useRelay: boolean) => {
     if (useRelay && !isHlsPublishSupported()) {
       this.showError(
@@ -1176,66 +1260,22 @@ export class App extends React.Component<AppProps, AppState> {
     }
     this.Player().clearState();
     this.localSetMute(false);
+    this.localFile = file;
     this.isLocalStreamAFile = true;
 
-    const startWithTranscoder = async () => {
-      const transcoder = this.createTranscoder(file, leftVideo, 0, (err) => {
-        if (this.transcoder === transcoder) {
-          this.showError(`File playback failed: ${err.message}`);
-          this.stopPublishingLocalStream();
-        }
-      });
-      await transcoder.start();
-    };
-
     try {
-      if (this.state.convertEnabled && isClientTranscodeSupported()) {
-        await startWithTranscoder();
-      } else {
-        const objectUrl = URL.createObjectURL(file);
-        this.localFileObjectUrl = objectUrl;
-        const nativeLoaded = await new Promise<boolean>((resolve) => {
-          const cleanup = () => {
-            leftVideo.removeEventListener("loadedmetadata", onLoaded);
-            leftVideo.removeEventListener("error", onError);
-          };
-          const onLoaded = () => {
-            cleanup();
-            resolve(true);
-          };
-          const onError = () => {
-            cleanup();
-            resolve(false);
-          };
-          leftVideo.addEventListener("loadedmetadata", onLoaded);
-          leftVideo.addEventListener("error", onError);
-          leftVideo.srcObject = null;
-          leftVideo.src = objectUrl;
-          leftVideo.load();
-        });
-        if (!nativeLoaded) {
-          URL.revokeObjectURL(objectUrl);
-          this.localFileObjectUrl = undefined;
-          if (!isClientTranscodeSupported()) {
-            this.showError(
-              "Your browser can't play this file format and doesn't support client-side conversion.",
-            );
-            this.isLocalStreamAFile = false;
-            return;
-          }
-          await startWithTranscoder();
-        }
+      const loaded = await this.loadFileOnVideo(
+        file,
+        leftVideo,
+        this.state.convertEnabled,
+        0,
+      );
+      if (!loaded) {
+        this.localFile = undefined;
+        this.isLocalStreamAFile = false;
+        return;
       }
-
-      await leftVideo.play().catch(() => {});
-      const stream = leftVideo.captureStream
-        ? leftVideo.captureStream()
-        : leftVideo.mozCaptureStream!();
-      // Brief yield so captureStream() attaches its audio track alongside the video track
-      if (stream.getAudioTracks().length === 0) {
-        await new Promise((r) => setTimeout(r, 100));
-      }
-      this.localStreamToPublish = stream;
+      this.localStreamToPublish = await this.captureVideoStream(leftVideo);
       this.socket.emit("CMD:joinScreenShare", {
         file: true,
         relay: useRelay,
@@ -1461,6 +1501,7 @@ export class App extends React.Component<AppProps, AppState> {
         track.stop();
       });
     this.localStreamToPublish = undefined;
+    this.localFile = undefined;
     if (this.consumerConn) {
       this.consumerConn.close();
       this.consumerConn = undefined;
@@ -1880,12 +1921,99 @@ export class App extends React.Component<AppProps, AppState> {
     this.socket.emit("CMD:host", value);
   };
 
-  setConvertEnabled = (convertEnabled: boolean) => {
+  setConvertEnabled = async (convertEnabled: boolean) => {
     window.localStorage.setItem(
       "watchparty-convert",
       convertEnabled ? "1" : "0",
     );
     this.setState({ convertEnabled });
+    if (this.playingFileShare() && this.isLocalStreamAFile && this.localFile) {
+      const leftVideo = this.HTMLInterface.getVideoEl() as
+        | (HTMLVideoElement & {
+            captureStream?: () => MediaStream;
+            mozCaptureStream?: () => MediaStream;
+          })
+        | null;
+      if (!leftVideo) {
+        return;
+      }
+      const file = this.localFile;
+      const currentTime = leftVideo.currentTime || 0;
+      const wasPaused = leftVideo.paused;
+      const useRelay = this.state.roomMedia.includes("@");
+      this.localStreamToPublish?.getTracks().forEach((track) => {
+        track.onended = null;
+        track.stop();
+      });
+      this.stopConvert();
+      if (this.localFileObjectUrl) {
+        URL.revokeObjectURL(this.localFileObjectUrl);
+        this.localFileObjectUrl = undefined;
+      }
+      try {
+        const loaded = await this.loadFileOnVideo(
+          file,
+          leftVideo,
+          convertEnabled,
+          currentTime,
+        );
+        if (!loaded) {
+          this.stopPublishingLocalStream();
+          return;
+        }
+        const stream = await this.captureVideoStream(leftVideo);
+        if (wasPaused) {
+          leftVideo.pause();
+        }
+        this.localStreamToPublish = stream;
+        if (useRelay) {
+          this.stopHlsRelay();
+          this.socket.emit("CMD:joinScreenShare", {
+            file: true,
+            relay: true,
+          });
+        } else {
+          const videoTrack = stream.getVideoTracks()[0] ?? null;
+          const audioTrack = stream.getAudioTracks()[0] ?? null;
+          if (videoTrack) {
+            videoTrack.onended = () => this.stopPublishingLocalStream();
+          }
+          let needsReconnect = false;
+          await Promise.all(
+            Object.entries(this.publisherConns).map(async ([id, peer]) => {
+              const senders = peer.pc.getSenders();
+              const videoSender = senders.find((s) => s.track?.kind === "video");
+              const audioSender = senders.find((s) => s.track?.kind === "audio");
+              if (
+                (videoTrack && !videoSender) ||
+                (audioTrack && !audioSender)
+              ) {
+                peer.close();
+                delete this.publisherConns[id];
+                needsReconnect = true;
+                return;
+              }
+              if (videoSender && videoTrack) {
+                await videoSender.replaceTrack(videoTrack).catch(() => {});
+              }
+              if (audioSender && audioTrack) {
+                await audioSender.replaceTrack(audioTrack).catch(() => {});
+              }
+            }),
+          );
+          if (needsReconnect) {
+            void this.setupRTCConnections();
+          }
+        }
+      } catch (err) {
+        console.error("Failed to toggle local convert for file share:", err);
+        this.showError(
+          err instanceof Error ? err.message : "Failed to switch conversion mode",
+        );
+        this.stopPublishingLocalStream();
+      }
+      return;
+    }
     window.location.reload();
   };
 
@@ -2058,7 +2186,9 @@ export class App extends React.Component<AppProps, AppState> {
         audioTrackId={this.state.audioTrackId}
         localSetAudioTrack={this.localSetAudioTrack}
         showConvert={
-          isClientTranscodeSupported() && isDirectVideoUrl(this.state.roomMedia)
+          isClientTranscodeSupported() &&
+          (isDirectVideoUrl(this.state.roomMedia) ||
+            (this.playingFileShare() && this.isLocalStreamAFile))
         }
         convertEnabled={this.state.convertEnabled}
         localSetConvert={this.setConvertEnabled}
