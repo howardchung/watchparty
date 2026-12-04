@@ -224,11 +224,12 @@ export async function buildAudioTrackOptions(
     await ensureAc3Decoder();
   }
   const codecString = await track.getCodecParameterString();
+  const mp4SupportedCodecs = new mb.Mp4OutputFormat().getSupportedCodecs();
   const canCopyAudio = Boolean(
-    (track.codec === "aac" ||
-      (track.codec === "opus" && track.sampleRate === 48000)) &&
-      (track.numberOfChannels ?? 2) <= 2 &&
+    track.codec &&
       codecString &&
+      (track.codec !== "opus" || track.sampleRate === 48000) &&
+      mp4SupportedCodecs.includes(track.codec) &&
       (typeof MediaSource === "undefined" ||
         MediaSource.isTypeSupported(`audio/mp4; codecs="${codecString}"`)),
   );
