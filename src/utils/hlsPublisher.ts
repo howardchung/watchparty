@@ -1,9 +1,16 @@
 import type { Conversion, Input, Output } from "mediabunny";
+import {
+  buildAudioTrackOptions,
+  buildVideoTrackOptions,
+  chooseInitialAudioTrack,
+  computeTargetDimensions,
+  describeAudioTracks,
+  type AudioTrackInfo,
+} from "./mediaTracks";
 
 export const HLS_SEGMENT_DURATION_SECONDS = 1;
 const HLS_PLAYLIST_WINDOW = 6;
 const FILE_LOOKAHEAD_SECONDS = 8;
-const MAX_VIDEO_HEIGHT = 1080;
 const VIDEO_BITRATE = 2_500_000;
 const AUDIO_BITRATE = 128_000;
 
@@ -12,47 +19,13 @@ export interface RelayPublisher {
   stop(): Promise<void>;
   getDuration?(): number;
   seekTo?(time: number): void;
-}
-
-let ac3Registered = false;
-async function ensureAc3Decoder(): Promise<void> {
-  if (ac3Registered) {
-    return;
-  }
-  ac3Registered = true;
-  try {
-    const { registerAc3Decoder } = await import("@mediabunny/ac3");
-    registerAc3Decoder();
-  } catch (e) {
-    console.warn("[hlsPublisher] AC-3 decoder unavailable", e);
-  }
+  selectAudioTrack?(id: number): Promise<void>;
 }
 
 export const isHlsPublishSupported = (): boolean => {
   const w = window as unknown as Record<string, unknown>;
   return typeof w.VideoEncoder !== "undefined";
 };
-
-function toEven(n: number): number {
-  return Math.max(2, Math.floor(n / 2) * 2);
-}
-
-function computeTargetDimensions(
-  width: number | undefined,
-  height: number | undefined,
-): { width: number; height: number } {
-  if (!width || !height || width <= 0 || height <= 0) {
-    return { width: 1280, height: 720 };
-  }
-  let w = width;
-  let h = height;
-  if (h > MAX_VIDEO_HEIGHT) {
-    const scale = MAX_VIDEO_HEIGHT / h;
-    w = w * scale;
-    h = MAX_VIDEO_HEIGHT;
-  }
-  return { width: toEven(w), height: toEven(h) };
-}
 
 function parseMasterUrl(masterUrl: string): {
   baseDir: string;
@@ -334,18 +307,25 @@ export interface HlsFilePublisherOptions {
   video: HTMLMediaElement;
   masterUrl: string;
   publishToken: string;
+  onAudioTracks?: (
+    tracks: AudioTrackInfo[],
+    selectedId: number | undefined,
+  ) => void;
   onError?: (err: Error) => void;
 }
 
 /**
  * Processes a local File directly with WebCodecs + mediabunny,
- * producing 1-second CMAF HLS segments paced ahead of the sharer's playhead and restarting
- * cleanly on seeks.
+ * producing CMAF HLS segments paced ahead of the sharer's playhead and restarting
+ * cleanly on seeks or audio track switches.
  */
 export class HlsFilePublisher implements RelayPublisher {
   private readonly options: HlsFilePublisherOptions;
   private input: Input | null = null;
   private fileDuration = 0;
+  private primaryVideoTrackId: number | undefined = undefined;
+  private audioInfos: AudioTrackInfo[] = [];
+  private selectedAudioTrackId: number | undefined = undefined;
   private activeConversion: Conversion | null = null;
   private runAbortController: AbortController | null = null;
   private stopped = false;
@@ -484,73 +464,8 @@ export class HlsFilePublisher implements RelayPublisher {
       return;
     }
 
-    const primaryVideo = await this.input.getPrimaryVideoTrack();
-    if (!primaryVideo) {
+    if (this.primaryVideoTrackId === undefined) {
       throw new Error("No video track found in this file.");
-    }
-    const primaryAudio = await this.input.getPrimaryAudioTrack();
-    if (
-      primaryAudio &&
-      (primaryAudio.codec === "ac3" || primaryAudio.codec === "eac3")
-    ) {
-      await ensureAc3Decoder();
-    }
-
-    // Stream-copy (remux) whenever the track is already CMAF/MSE-compatible;
-    // preserve source keyframe intervals and only transcode unsupported codecs.
-    const canCopyVideo =
-      primaryVideo.codec === "avc" ||
-      primaryVideo.codec === "vp9" ||
-      primaryVideo.codec === "av1";
-    let videoOpts: Record<string, unknown> = {};
-    if (!canCopyVideo) {
-      const { width, height } = computeTargetDimensions(
-        primaryVideo.displayWidth,
-        primaryVideo.displayHeight,
-      );
-      const videoQuality = new mb.Quality({ bitrate: VIDEO_BITRATE });
-      const videoCodec = await mb.getFirstEncodableVideoCodec(
-        ["avc", "vp9", "av1"],
-        {
-          width,
-          height,
-          quality: videoQuality,
-        },
-      );
-      if (!videoCodec) {
-        throw new Error("No supported video encoder found for HLS relay.");
-      }
-      videoOpts = {
-        codec: videoCodec,
-        quality: videoQuality,
-        width,
-        height,
-        fit: "contain",
-      };
-    }
-
-    let audioOpts: Record<string, unknown> = { discard: true };
-    if (primaryAudio) {
-      const canCopyAudio =
-        (primaryAudio.codec === "aac" || primaryAudio.codec === "opus") &&
-        (primaryAudio.numberOfChannels ?? 2) <= 2;
-      if (canCopyAudio) {
-        audioOpts = {};
-      } else if (typeof AudioEncoder !== "undefined") {
-        const audioQuality = new mb.Quality({ bitrate: AUDIO_BITRATE });
-        const audioCodec = await mb.getFirstEncodableAudioCodec(["aac", "opus"], {
-          numberOfChannels: Math.min(2, primaryAudio.numberOfChannels || 2),
-          sampleRate: primaryAudio.sampleRate || 48000,
-          quality: audioQuality,
-        });
-        if (audioCodec) {
-          audioOpts = {
-            codec: audioCodec,
-            quality: audioQuality,
-            numberOfChannels: Math.min(2, primaryAudio.numberOfChannels || 2),
-          };
-        }
-      }
     }
 
     const seenSegments = new Set<string>();
@@ -632,10 +547,16 @@ export class HlsFilePublisher implements RelayPublisher {
     const conversion = await mb.Conversion.init({
       input: this.input,
       output,
-      tracks: "primary",
+      tracks: "all",
       trim: this.runStartTime > 0 ? { start: this.runStartTime } : undefined,
-      video: videoOpts,
-      audio: audioOpts,
+      video: (track) =>
+        track.id === this.primaryVideoTrackId
+          ? buildVideoTrackOptions(mb, track, { bitrate: VIDEO_BITRATE })
+          : { discard: true },
+      audio: (track) =>
+        track.id === this.selectedAudioTrackId
+          ? buildAudioTrackOptions(mb, track, AUDIO_BITRATE)
+          : { discard: true },
       showWarnings: false,
     });
 
@@ -685,11 +606,35 @@ export class HlsFilePublisher implements RelayPublisher {
     } catch {
       // Duration optional
     }
+    this.primaryVideoTrackId = (await this.input.getPrimaryVideoTrack())?.id;
+    const audioTracks = await this.input.getAudioTracks();
+    this.audioInfos = describeAudioTracks(audioTracks);
+    this.selectedAudioTrackId = await chooseInitialAudioTrack(
+      this.input,
+      audioTracks,
+    );
+    this.options.onAudioTracks?.(this.audioInfos, this.selectedAudioTrackId);
     if (this.stopped) {
       return;
     }
 
     await this.startRun(0);
+  }
+
+  async selectAudioTrack(id: number): Promise<void> {
+    if (this.stopped || id === this.selectedAudioTrackId) {
+      return;
+    }
+    if (!this.audioInfos.some((t) => t.id === id)) {
+      return;
+    }
+    this.selectedAudioTrackId = id;
+    this.options.onAudioTracks?.(this.audioInfos, this.selectedAudioTrackId);
+    const elapsed = Math.max(
+      0,
+      (this.options.video.currentTime || 0) - this.videoTimeAtRunStart,
+    );
+    await this.startRun(this.runStartTime + elapsed);
   }
 
   async stop(): Promise<void> {

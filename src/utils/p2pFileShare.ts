@@ -1,4 +1,11 @@
 import type { Conversion, Input } from "mediabunny";
+import {
+  buildAudioTrackOptions,
+  buildVideoTrackOptions,
+  chooseInitialAudioTrack,
+  describeAudioTracks,
+  type AudioTrackInfo,
+} from "./mediaTracks";
 
 export const P2P_FILESHARE_CHANNEL = "fileshare";
 const MAX_DC_CHUNK_BYTES = 16 * 1024;
@@ -9,7 +16,6 @@ const KEEP_BEHIND_SECONDS = 30;
 const SEEK_DEBOUNCE_MS = 200;
 const SYNC_INTERVAL_MS = 2000;
 const MAX_CACHED_FRAGMENTS = 12;
-const MAX_VIDEO_HEIGHT = 1080;
 
 export type P2PControlMessage =
   | {
@@ -40,20 +46,6 @@ export type P2PControlMessage =
 export const isP2PFileShareSupported = (): boolean => {
   return typeof window !== "undefined" && typeof window.MediaSource !== "undefined";
 };
-
-let ac3Registered = false;
-async function ensureAc3Decoder(): Promise<void> {
-  if (ac3Registered) {
-    return;
-  }
-  ac3Registered = true;
-  try {
-    const { registerAc3Decoder } = await import("@mediabunny/ac3");
-    registerAc3Decoder();
-  } catch (e) {
-    console.warn("[p2pFileShare] AC-3 decoder unavailable", e);
-  }
-}
 
 function concatBytes(a: Uint8Array, b: Uint8Array): Uint8Array {
   const out = new Uint8Array(a.byteLength + b.byteLength);
@@ -128,6 +120,10 @@ export interface P2PFileBroadcasterOptions {
   file: File;
   video: HTMLMediaElement;
   onLocalReady?: () => void;
+  onAudioTracks?: (
+    tracks: AudioTrackInfo[],
+    selectedId: number | undefined,
+  ) => void;
   onError?: (err: Error) => void;
 }
 
@@ -142,6 +138,9 @@ export class P2PFileBroadcaster {
   private localReceiver: P2PFileReceiver | null = null;
   private input: Input | null = null;
   private fileDuration: number | undefined = undefined;
+  private primaryVideoTrackId: number | undefined = undefined;
+  private audioInfos: AudioTrackInfo[] = [];
+  private selectedAudioTrackId: number | undefined = undefined;
   private activeConversion: Conversion | null = null;
   private runAbort: AbortController | null = null;
   private seekTimer: number | undefined = undefined;
@@ -470,74 +469,8 @@ export class P2PFileBroadcaster {
       return;
     }
 
-    const primaryVideo = await this.input.getPrimaryVideoTrack();
-    if (!primaryVideo) {
+    if (this.primaryVideoTrackId === undefined) {
       throw new Error("No video track found in this file.");
-    }
-    const primaryAudio = await this.input.getPrimaryAudioTrack();
-    if (
-      primaryAudio &&
-      (primaryAudio.codec === "ac3" || primaryAudio.codec === "eac3")
-    ) {
-      await ensureAc3Decoder();
-    }
-
-    // Stream-copy (remux) whenever the track is already MSE-compatible; otherwise transcode via WebCodecs
-    const canCopyVideo =
-      primaryVideo.codec === "avc" ||
-      primaryVideo.codec === "vp9" ||
-      primaryVideo.codec === "av1";
-    let videoOpts: Record<string, unknown> = {};
-    if (!canCopyVideo) {
-      const h = Math.min(primaryVideo.displayHeight || 720, MAX_VIDEO_HEIGHT);
-      const scale =
-        primaryVideo.displayHeight > MAX_VIDEO_HEIGHT
-          ? MAX_VIDEO_HEIGHT / primaryVideo.displayHeight
-          : 1;
-      const evenW = Math.max(
-        2,
-        Math.floor(((primaryVideo.displayWidth || 1280) * scale) / 2) * 2,
-      );
-      const evenH = Math.max(2, Math.floor(h / 2) * 2);
-      const codec = await mb.getFirstEncodableVideoCodec(
-        ["avc", "vp9", "av1"],
-        { width: evenW, height: evenH },
-      );
-      if (!codec) {
-        throw new Error("No supported video encoder found for P2P file share.");
-      }
-      videoOpts = {
-        codec,
-        width: evenW,
-        height: evenH,
-        fit: "contain",
-        quality: new mb.Quality("high"),
-      };
-    }
-
-    let audioOpts: Record<string, unknown> = { discard: true };
-    if (primaryAudio) {
-      const canCopyAudio =
-        (primaryAudio.codec === "aac" || primaryAudio.codec === "opus") &&
-        (primaryAudio.numberOfChannels ?? 2) <= 2;
-      if (canCopyAudio) {
-        audioOpts = {};
-      } else if (typeof AudioEncoder !== "undefined") {
-        const audioCodec = await mb.getFirstEncodableAudioCodec(
-          ["aac", "opus"],
-          {
-            numberOfChannels: Math.min(2, primaryAudio.numberOfChannels || 2),
-            sampleRate: primaryAudio.sampleRate || 48000,
-          },
-        );
-        if (audioCodec) {
-          audioOpts = {
-            codec: audioCodec,
-            numberOfChannels: Math.min(2, primaryAudio.numberOfChannels || 2),
-            quality: new mb.Quality({ bitrate: 128_000 }),
-          };
-        }
-      }
     }
 
     let ftypBox: Uint8Array | null = null;
@@ -604,10 +537,16 @@ export class P2PFileBroadcaster {
     const conversion = await mb.Conversion.init({
       input: this.input,
       output,
-      tracks: "primary",
+      tracks: "all",
       trim: this.runStartTime > 0 ? { start: this.runStartTime } : undefined,
-      video: videoOpts,
-      audio: audioOpts,
+      video: (track) =>
+        track.id === this.primaryVideoTrackId
+          ? buildVideoTrackOptions(mb, track)
+          : { discard: true },
+      audio: (track) =>
+        track.id === this.selectedAudioTrackId
+          ? buildAudioTrackOptions(mb, track)
+          : { discard: true },
       showWarnings: false,
     });
 
@@ -664,6 +603,14 @@ export class P2PFileBroadcaster {
     } catch {
       // Duration optional
     }
+    this.primaryVideoTrackId = (await this.input.getPrimaryVideoTrack())?.id;
+    const audioTracks = await this.input.getAudioTracks();
+    this.audioInfos = describeAudioTracks(audioTracks);
+    this.selectedAudioTrackId = await chooseInitialAudioTrack(
+      this.input,
+      audioTracks,
+    );
+    this.options.onAudioTracks?.(this.audioInfos, this.selectedAudioTrackId);
     if (this.stopped) {
       return;
     }
@@ -684,6 +631,18 @@ export class P2PFileBroadcaster {
     );
 
     await this.startRun(0);
+  }
+
+  async selectAudioTrack(id: number): Promise<void> {
+    if (this.stopped || id === this.selectedAudioTrackId) {
+      return;
+    }
+    if (!this.audioInfos.some((t) => t.id === id)) {
+      return;
+    }
+    this.selectedAudioTrackId = id;
+    this.options.onAudioTracks?.(this.audioInfos, this.selectedAudioTrackId);
+    await this.startRun(this.options.video.currentTime || 0);
   }
 
   async stop(): Promise<void> {

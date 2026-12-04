@@ -1117,7 +1117,13 @@ export class App extends React.Component<AppProps, AppState> {
   // for a shared file it changes what everyone hears since viewers receive the converted stream.
   localSetAudioTrack = async (id: number) => {
     try {
-      await this.transcoder?.selectAudioTrack(id);
+      if (this.transcoder) {
+        await this.transcoder.selectAudioTrack(id);
+      } else if (this.p2pFileBroadcaster) {
+        await this.p2pFileBroadcaster.selectAudioTrack(id);
+      } else if (this.hlsPublisher?.selectAudioTrack) {
+        await this.hlsPublisher.selectAudioTrack(id);
+      }
     } catch (err) {
       console.error(err);
       this.showError(
@@ -1329,6 +1335,11 @@ export class App extends React.Component<AppProps, AppState> {
             video: this.HTMLInterface.getVideoEl(),
             masterUrl,
             publishToken,
+            onAudioTracks: (audioTracks, audioTrackId) => {
+              if (this.hlsPublisher === publisher) {
+                this.setState({ audioTracks, audioTrackId });
+              }
+            },
             onError,
           })
         : new HlsPublisher({
@@ -1511,6 +1522,11 @@ export class App extends React.Component<AppProps, AppState> {
           onLocalReady: () => {
             this.localSetMute(false);
             this.localPlay();
+          },
+          onAudioTracks: (audioTracks, audioTrackId) => {
+            if (this.p2pFileBroadcaster === broadcaster) {
+              this.setState({ audioTracks, audioTrackId });
+            }
           },
           onError: (err) => {
             if (this.p2pFileBroadcaster === broadcaster) {
