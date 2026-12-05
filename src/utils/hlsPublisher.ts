@@ -186,7 +186,7 @@ export class HlsPublisher implements RelayPublisher {
     let audioCodec: "aac" | "opus" | null = null;
     if (audioTrack && typeof AudioEncoder !== "undefined") {
       const audioSettings = audioTrack.getSettings();
-      audioCodec = (await mb.getFirstEncodableAudioCodec(["opus", "aac"], {
+      audioCodec = (await mb.getFirstEncodableAudioCodec(["aac", "opus"], {
         numberOfChannels: audioSettings.channelCount || 2,
         sampleRate: audioSettings.sampleRate || 48000,
         quality: audioQuality,
