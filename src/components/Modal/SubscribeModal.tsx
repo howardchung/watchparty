@@ -112,12 +112,27 @@ export class SubscribeModal extends React.Component<{
             </Table.Tr>
             <Table.Tr>
               <Table.Td>
-                Share your screen/file to more viewers with Relay
+                Share your screen/file to 100+ viewers with Relay
               </Table.Td>
               <Table.Td></Table.Td>
               <Table.Td>
                 <IconCheck />
               </Table.Td>
+            </Table.Tr>
+            <Table.Tr>
+              <Table.Td>
+                Direct file sharing at original quality (no re-encoding, viewer
+                seeking &amp; audio tracks)
+              </Table.Td>
+              <Table.Td></Table.Td>
+              <Table.Td>
+                <IconCheck />
+              </Table.Td>
+            </Table.Tr>
+            <Table.Tr>
+              <Table.Td>Global TURN relay for P2P &amp; video chat</Table.Td>
+              <Table.Td>Standard</Table.Td>
+              <Table.Td>Global (Cloudflare)</Table.Td>
             </Table.Tr>
             <Table.Tr>
               <Table.Td>Custom room URLs and titles</Table.Td>
