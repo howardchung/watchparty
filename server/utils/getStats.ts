@@ -9,6 +9,7 @@ export async function getStats() {
   const now = Date.now();
 
   let currentUsers = 0;
+  let currentVideoChat = 0;
 
   // Render each shard metrics as its own object
   const shardMetrics: Record<string, ShardMetric> = {};
@@ -20,6 +21,7 @@ export async function getStats() {
     if (resp2) {
       shardMetrics[key] = JSON.parse(resp2);
       currentUsers += shardMetrics[key].users;
+      currentVideoChat += shardMetrics[key].videoChat ?? 0;
     }
   }
 
@@ -109,7 +111,6 @@ export async function getStats() {
     }),
   );
   // Singleton stats below (same for all shards)
-  const currentVideoChat = 0;
   const cpuUsage = os.loadavg()[1] * 100;
   const redisUsage = Number(
     (await redis?.info())

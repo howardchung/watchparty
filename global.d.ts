@@ -104,4 +104,5 @@ interface ShardMetric {
   roomCount: number;
   users: number;
   vbWaiting: number;
+  videoChat: number;
 }

@@ -899,6 +899,7 @@ async function release() {
 async function minuteMetrics() {
   const roomArr = Array.from(rooms.values());
   let vbWaiting = 0;
+  let videoChat = 0;
   for (let room of roomArr) {
     try {
       if (room.vBrowser && room.vBrowser.id) {
@@ -936,6 +937,7 @@ async function minuteMetrics() {
         );
       }
       vbWaiting += room.vBrowserQueue ? 1 : 0;
+      videoChat += room.roster.filter((u) => u.isVideoChat).length;
     } catch (e) {
       // One room's failure shouldn't stop metrics for the rest
       console.warn("[minuteMetrics] room %s failed:", room.roomId, e);
@@ -948,6 +950,7 @@ async function minuteMetrics() {
     roomCount: rooms.size,
     users: io.engine.clientsCount,
     vbWaiting,
+    videoChat,
   };
   await redis?.setex(
     `shardMetrics:${config.SHARD ?? 0}`,
