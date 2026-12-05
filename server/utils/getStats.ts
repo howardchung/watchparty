@@ -27,8 +27,6 @@ export async function getStats() {
 
   // Count these from postgres data
   let currentHttp = 0;
-  let currentVBrowser = 0;
-  let currentVBrowserLarge = 0;
   let currentScreenShare = 0;
   let currentFileShare = 0;
   const currentRoomSizes: Record<string, number> = {};
@@ -60,12 +58,6 @@ export async function getStats() {
   const currentRoomData = await Promise.all(
     (result?.rows ?? []).map(async (dbRoom) => {
       const vBrowser = dbRoom.vBrowser;
-      if (vBrowser) {
-        currentVBrowser += 1;
-      }
-      if (vBrowser?.large) {
-        currentVBrowserLarge += 1;
-      }
       const rosterLength = Number(
         await redis?.get(`roomCounts:${dbRoom.roomId}`),
       );
@@ -111,6 +103,13 @@ export async function getStats() {
     }),
   );
   // Singleton stats below (same for all shards)
+  const vBrowserCounts = (
+    await postgres?.query<{ total: string; large: string }>(
+      `SELECT count(1) AS total, count(1) FILTER (WHERE pool LIKE '%Large%') AS large FROM vbrowser WHERE state = 'used'`,
+    )
+  )?.rows[0];
+  const currentVBrowser = Number(vBrowserCounts?.total ?? 0);
+  const currentVBrowserLarge = Number(vBrowserCounts?.large ?? 0);
   const cpuUsage = os.loadavg()[1] * 100;
   const redisUsage = Number(
     (await redis?.info())
