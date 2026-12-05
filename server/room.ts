@@ -519,7 +519,10 @@ export class Room {
     if (this.video?.startsWith("screenshare://")) {
       sharerId = this.video?.slice("screenshare://".length).split("@")[0];
     } else if (this.video?.startsWith("fileshare://")) {
-      sharerId = this.video?.slice("fileshare://".length).split("@")[0];
+      sharerId = this.video
+        ?.slice("fileshare://".length)
+        .split("@")[0]
+        .split("#")[0];
     }
     return sharerId;
   };
@@ -1060,7 +1063,11 @@ export class Room {
       redisCount("hlsRelayStarts");
     }
     if (data && data.file) {
-      this.cmdHost(socket, "fileshare://" + socket.clientId + relaySuffix);
+      const directSuffix = data.direct && !data.relay ? "#direct" : "";
+      this.cmdHost(
+        socket,
+        "fileshare://" + socket.clientId + relaySuffix + directSuffix,
+      );
       redisCount("fileShareStarts");
       if (data.direct) {
         redisCount("directFileShareStarts");

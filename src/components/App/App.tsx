@@ -1763,8 +1763,12 @@ export class App extends React.Component<AppProps, AppState> {
   };
 
   hasDuration = () => {
-    // Youtube, link, or magnet, etc. Has a defined runtime (not WebRTC)
-    return isHttp(this.state.roomMedia) || isMagnet(this.state.roomMedia);
+    // Youtube, link, magnet, or direct fileshare. Has a defined runtime (not live WebRTC/HLS)
+    return (
+      isHttp(this.state.roomMedia) ||
+      isMagnet(this.state.roomMedia) ||
+      this.isDirectFileShare()
+    );
   };
 
   playingScreenShare = () => {
@@ -1773,6 +1777,12 @@ export class App extends React.Component<AppProps, AppState> {
 
   playingFileShare = () => {
     return isFileShare(this.state.roomMedia);
+  };
+
+  isDirectFileShare = () => {
+    return (
+      this.playingFileShare() && this.state.roomMedia.endsWith("#direct")
+    );
   };
 
   playingVBrowser = () => {
@@ -1792,7 +1802,10 @@ export class App extends React.Component<AppProps, AppState> {
   };
 
   isSeekDisabled = () => {
-    if (this.playingScreenShare() || this.playingFileShare()) {
+    if (
+      this.playingScreenShare() ||
+      (this.playingFileShare() && !this.isDirectFileShare())
+    ) {
       const sharer = this.state.participants.find((p) => p.isScreenShare);
       return sharer?.id !== getOrCreateClientId();
     }
@@ -2063,7 +2076,11 @@ export class App extends React.Component<AppProps, AppState> {
       return (
         this.state.nameMap[sharer?.id ?? ""] +
         "'s file" +
-        (input.includes("@") ? " (Relay)" : "")
+        (input.includes("@")
+          ? " (Relay)"
+          : input.endsWith("#direct")
+            ? " (Direct)"
+            : "")
       );
     }
     if (input.startsWith("vbrowser://")) {
