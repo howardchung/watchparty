@@ -45,6 +45,7 @@ import {
   IconRefresh,
   IconSearch,
   IconServer,
+  IconStar,
   IconUsers,
   IconVideo,
 } from "@tabler/icons-react";
@@ -434,7 +435,7 @@ const Debug = () => {
         )}
 
         {/* Top KPI Strip */}
-        <SimpleGrid cols={{ base: 2, sm: 3, md: 5 }} spacing="sm">
+        <SimpleGrid cols={{ base: 2, sm: 3, md: 6 }} spacing="sm">
           <StatCard
             label="Users"
             value={counts.currentUsers}
@@ -442,6 +443,14 @@ const Debug = () => {
             sub={`${counts.connectStartsDistinct ?? 0} distinct today`}
             color="blue"
             icon={<IconUsers size={16} />}
+          />
+          <StatCard
+            label="Subscribers"
+            value={counts.numSubs}
+            prevValue={lastCounts.numSubs}
+            sub={`${counts.numPermaRooms ?? 0} perma rooms`}
+            color="yellow"
+            icon={<IconStar size={16} />}
           />
           <StatCard
             label="Video Chat"
