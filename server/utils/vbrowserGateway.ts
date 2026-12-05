@@ -29,20 +29,7 @@ export function parseVBrowserTarget(
   if (!host) {
     return null;
   }
-  let target = host.trim();
-  // Backward compatibility for any room serialized with legacy gateway/?ip=... format
-  if (target.includes("?ip=")) {
-    try {
-      const parsed = new URL("http://" + target);
-      const ip = parsed.searchParams.get("ip");
-      if (!ip) {
-        return null;
-      }
-      target = ip;
-    } catch {
-      return null;
-    }
-  }
+  const target = host.trim();
 
   let parsed: URL;
   try {
