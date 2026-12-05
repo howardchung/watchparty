@@ -130,7 +130,7 @@ export class SubscribeModal extends React.Component<{
               </Table.Td>
             </Table.Tr>
             <Table.Tr>
-              <Table.Td>Global TURN relay for P2P &amp; video chat</Table.Td>
+              <Table.Td>Global TURN relay for screen/file share &amp; video chat</Table.Td>
               <Table.Td>Standard</Table.Td>
               <Table.Td>Global (Cloudflare)</Table.Td>
             </Table.Tr>
