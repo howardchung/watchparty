@@ -1153,15 +1153,14 @@ export class App extends React.Component<AppProps, AppState> {
     }
   };
 
-  // Plays a local File on leftVideo (natively or via ClientTranscoder if unsupported) and
-  // captures its MediaStream so file sharing uses the exact same P2P/Relay pipeline as screenshare.
+  // Plays a local File on leftVideo via ClientTranscoder (falling back to native
+  // URL.createObjectURL if WebCodecs/MSE is unavailable or fails to start).
   loadFileOnVideo = async (
     file: File,
     leftVideo: HTMLVideoElement,
-    useConvert: boolean,
     startTime = 0,
   ): Promise<boolean> => {
-    const startWithTranscoder = async () => {
+    if (isClientTranscodeSupported()) {
       const transcoder = this.createTranscoder(
         file,
         leftVideo,
@@ -1173,12 +1172,16 @@ export class App extends React.Component<AppProps, AppState> {
           }
         },
       );
-      await transcoder.start();
-    };
-
-    if (useConvert && isClientTranscodeSupported()) {
-      await startWithTranscoder();
-      return true;
+      try {
+        await transcoder.start();
+        return true;
+      } catch (err) {
+        console.warn(
+          "ClientTranscoder failed to start for local file, falling back to native playback:",
+          err,
+        );
+        this.stopConvert();
+      }
     }
 
     const objectUrl = URL.createObjectURL(file);
@@ -1211,14 +1214,8 @@ export class App extends React.Component<AppProps, AppState> {
 
     URL.revokeObjectURL(objectUrl);
     this.localFileObjectUrl = undefined;
-    if (!isClientTranscodeSupported()) {
-      this.showError(
-        "Your browser can't play this file format and doesn't support client-side conversion.",
-      );
-      return false;
-    }
-    await startWithTranscoder();
-    return true;
+    this.showError("Your browser can't play this file format.");
+    return false;
   };
 
   captureVideoStream = async (
@@ -1240,7 +1237,7 @@ export class App extends React.Component<AppProps, AppState> {
 
   startFileShare = async (
     useRelay: boolean,
-    options?: { convert?: boolean; direct?: boolean },
+    options?: { direct?: boolean },
   ) => {
     const isDirect = Boolean(options?.direct);
     if (useRelay && !isHlsPublishSupported()) {
@@ -1281,12 +1278,7 @@ export class App extends React.Component<AppProps, AppState> {
     this.isLocalStreamAFile = true;
 
     try {
-      const loaded = await this.loadFileOnVideo(
-        file,
-        leftVideo,
-        Boolean(options?.convert),
-        0,
-      );
+      const loaded = await this.loadFileOnVideo(file, leftVideo, 0);
       if (!loaded) {
         this.isLocalStreamAFile = false;
         return;
