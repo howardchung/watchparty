@@ -1,11 +1,20 @@
 import { Client, type QueryResult } from "pg";
+import { readFileSync } from "node:fs";
 import config from "../config.ts";
+
+function getSslConfig() {
+  // Verify the server certificate only when a CA file is configured, so local databases keep working
+  if (config.DATABASE_SSL_CA_FILE) {
+    return { ca: readFileSync(config.DATABASE_SSL_CA_FILE).toString() };
+  }
+  return { rejectUnauthorized: false };
+}
 
 export let postgres: Client | undefined = undefined;
 if (config.DATABASE_URL) {
   postgres = new Client({
     connectionString: config.DATABASE_URL,
-    ssl: { rejectUnauthorized: false },
+    ssl: getSslConfig(),
   });
   postgres.connect();
 }
@@ -21,7 +30,7 @@ export function newPostgres() {
   }
   const postgres = new Client({
     connectionString: config.DATABASE_URL,
-    ssl: { rejectUnauthorized: false },
+    ssl: getSslConfig(),
   });
   postgres.connect();
   return postgres;
