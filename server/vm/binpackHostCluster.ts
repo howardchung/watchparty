@@ -33,6 +33,7 @@ export interface HostContainerInfo {
 export interface HostNodeState {
   hostId: string;
   ip: string;
+  isStatic: boolean;
   state: "staging" | "ready" | "draining";
   creationTime: number;
   totalCpus: number;
@@ -41,6 +42,13 @@ export interface HostNodeState {
   usedMemMb: number;
   activeContainers: number;
   maxSlots: number;
+  quickSync: boolean;
+}
+
+export interface CloudHostInfo {
+  hostId: string;
+  ip: string;
+  creationTime: number;
 }
 
 export interface HostProvider {
@@ -52,9 +60,8 @@ export interface HostProvider {
     name: string,
     tag: string,
     region: PoolRegion,
-  ) => Promise<{ hostId: string; ip: string }>;
-  getHost: (hostId: string) => Promise<{ hostId: string; ip: string } | null>;
-  listHosts: (tag: string) => Promise<{ hostId: string; ip: string }[]>;
+  ) => Promise<CloudHostInfo>;
+  listHosts: (tag: string) => Promise<CloudHostInfo[]>;
   terminateHost: (hostId: string) => Promise<void>;
   updateSnapshot: (region: PoolRegion) => Promise<string>;
 }
@@ -65,6 +72,16 @@ export interface BinPackPoolDemand {
   minSize: number;
   limitSize: number;
   getQueuedCount: () => number;
+}
+
+export function parseStaticHostList(hostname?: string): string[] {
+  if (!hostname) {
+    return [];
+  }
+  return hostname
+    .split(";")
+    .map((h) => h.trim())
+    .filter(Boolean);
 }
 
 export function getContainerSpec(isLarge: boolean): ContainerSpec {
@@ -99,9 +116,11 @@ export function getAllocatableCapacity(host: HostNodeState): {
 }
 
 /**
- * Best-fit (most-full-first) placement: pick the ready host with the fewest
- * remaining CPUs (then RAM, then oldest) that still fits the requested container.
- * Packing onto fuller hosts lets lightly-loaded hosts drain to 0 and scale down.
+ * Best-fit (most-full-first) placement:
+ * 1. Prefer static bare-metal hosts over hourly cloud burst hosts so cloud
+ *    burst nodes drain to 0 and scale down first.
+ * 2. Within the same tier, pick the ready host with the fewest remaining CPUs
+ *    (then RAM, then oldest) that still fits the requested container.
  */
 export function selectBestFitHost(
   hosts: HostNodeState[],
@@ -122,6 +141,9 @@ export function selectBestFitHost(
   }
 
   candidates.sort((a, b) => {
+    if (a.host.isStatic !== b.host.isStatic) {
+      return a.host.isStatic ? -1 : 1;
+    }
     const cpuDiff = a.cap.freeCpus - b.cap.freeCpus;
     if (cpuDiff !== 0) {
       return cpuDiff;
@@ -137,8 +159,8 @@ export function selectBestFitHost(
 }
 
 /**
- * Pick an idle host eligible for scale-down while preserving cluster headroom,
- * minHosts floor, and hourly billing boundary (VM_MIN_UPTIME_MINUTES).
+ * Pick an idle dynamic (non-static) host eligible for scale-down while
+ * preserving cluster headroom, minHosts floor, and hourly billing boundary.
  */
 export function selectHostToTerminate(
   hosts: HostNodeState[],
@@ -167,7 +189,7 @@ export function selectHostToTerminate(
 
   const minUptimeSec = opts.minUptimeMinutes * 60;
   const candidates = readyHosts.filter((h) => {
-    if (h.activeContainers > 0) {
+    if (h.isStatic || h.activeContainers > 0) {
       return false;
     }
     const cap = getAllocatableCapacity(h);
@@ -190,7 +212,6 @@ export function selectHostToTerminate(
     return null;
   }
 
-  // Prefer terminating the newest empty host so older hosts remain stable
   candidates.sort((a, b) => b.creationTime - a.creationTime);
   return candidates[0];
 }
@@ -198,7 +219,6 @@ export function selectHostToTerminate(
 export class HetznerHostProvider implements HostProvider {
   id = "HetznerBinPack";
   imageId = config.HETZNER_HOST_IMAGE;
-  // Defaults used while a host VM is still staging (before /health reports exact hardware)
   defaultHostCpus = 16;
   defaultHostMemMb = 32768;
 
@@ -216,7 +236,11 @@ export class HetznerHostProvider implements HostProvider {
     return datacenters[Math.floor(Math.random() * datacenters.length)];
   };
 
-  createHost = async (name: string, tag: string, region: PoolRegion) => {
+  createHost = async (
+    name: string,
+    tag: string,
+    region: PoolRegion,
+  ): Promise<CloudHostInfo> => {
     const response = await fetch("https://api.hetzner.cloud/v1/servers", {
       method: "POST",
       headers: {
@@ -249,36 +273,13 @@ export class HetznerHostProvider implements HostProvider {
     return {
       hostId: String(data.server.id),
       ip: String(data.server.public_net?.ipv4?.ip || ""),
+      creationTime: data.server.created
+        ? new Date(data.server.created).getTime()
+        : Date.now(),
     };
   };
 
-  getHost = async (hostId: string) => {
-    const response = await fetch(
-      `https://api.hetzner.cloud/v1/servers/${hostId}`,
-      {
-        method: "GET",
-        headers: {
-          Authorization: "Bearer " + this.getToken(),
-        },
-      },
-    );
-    if (response.status === 404) {
-      return null;
-    }
-    if (!response.ok) {
-      throw Object.assign(
-        new Error(`HTTP ${response.status}: ${await response.text()}`),
-        { status: response.status },
-      );
-    }
-    const data = await response.json();
-    return {
-      hostId: String(data.server.id),
-      ip: String(data.server.public_net?.ipv4?.ip || ""),
-    };
-  };
-
-  listHosts = async (tag: string) => {
+  listHosts = async (tag: string): Promise<CloudHostInfo[]> => {
     const params = new URLSearchParams({
       sort: "id:asc",
       per_page: "50",
@@ -303,6 +304,7 @@ export class HetznerHostProvider implements HostProvider {
     return (data.servers || []).map((s: any) => ({
       hostId: String(s.id),
       ip: String(s.public_net?.ipv4?.ip || ""),
+      creationTime: s.created ? new Date(s.created).getTime() : Date.now(),
     }));
   };
 
@@ -442,16 +444,20 @@ export class HetznerHostProvider implements HostProvider {
 export class BinPackHostCluster {
   readonly clusterName: string;
   readonly region: PoolRegion;
-  readonly provider: HostProvider;
+  readonly provider: HostProvider | null;
   private hosts = new Map<string, HostNodeState>();
   private pools = new Map<string, BinPackPoolDemand>();
   private started = false;
   private scalingHost = false;
 
-  constructor(provider: HostProvider, region: PoolRegion) {
+  constructor(
+    providerName: string,
+    region: PoolRegion,
+    provider: HostProvider | null,
+  ) {
     this.provider = provider;
     this.region = region;
-    this.clusterName = `${provider.id}${region}`;
+    this.clusterName = `${providerName}${region}`;
   }
 
   public getTag = () => {
@@ -462,9 +468,38 @@ export class BinPackHostCluster {
     this.pools.set(pool.poolName, pool);
   };
 
+  /**
+   * Register static hosts (e.g. Hetzner Server Auction / dedicated boxes)
+   * configured via the `hostname` field of VM_MANAGER_CONFIG.
+   */
+  public registerStaticHosts = (hostnames: string[]) => {
+    for (const addr of hostnames) {
+      const hostId = `static-${addr}`;
+      if (!this.hosts.has(hostId)) {
+        this.hosts.set(hostId, {
+          hostId,
+          ip: addr,
+          isStatic: true,
+          state: "staging",
+          creationTime: Date.now(),
+          totalCpus: 0,
+          totalMemMb: 0,
+          usedCpus: 0,
+          usedMemMb: 0,
+          activeContainers: 0,
+          maxSlots: 64,
+          quickSync: false,
+        });
+      }
+    }
+  };
+
   private getAgentPort = () => Number(config.BINPACK_HOST_AGENT_PORT) || 4000;
 
   private getMinHosts = () => {
+    if (!this.provider) {
+      return 0;
+    }
     let minCpus = 0;
     let minMemMb = 0;
     for (const pool of this.pools.values()) {
@@ -491,6 +526,9 @@ export class BinPackHostCluster {
   };
 
   private getMaxHosts = () => {
+    if (!this.provider) {
+      return 0;
+    }
     let maxCpus = 0;
     let maxMemMb = 0;
     for (const pool of this.pools.values()) {
@@ -554,7 +592,9 @@ export class BinPackHostCluster {
       } catch {
         // Container still starting Chromium/Neko
       }
-      await new Promise((resolve) => setTimeout(resolve, CONTAINER_READY_POLL_MS));
+      await new Promise((resolve) =>
+        setTimeout(resolve, CONTAINER_READY_POLL_MS),
+      );
     }
     return false;
   };
@@ -579,14 +619,15 @@ export class BinPackHostCluster {
 
   public getStagingSlotsFor = (isLarge: boolean): number => {
     const spec = getContainerSpec(isLarge);
+    const defaultCpus = this.provider?.defaultHostCpus ?? 16;
+    const defaultMemMb = this.provider?.defaultHostMemMb ?? 32768;
     const usableCpus = Math.max(
       0,
-      this.provider.defaultHostCpus - (Number(config.BINPACK_RESERVED_CPUS) || 1),
+      defaultCpus - (Number(config.BINPACK_RESERVED_CPUS) || 1),
     );
     const usableMem = Math.max(
       0,
-      this.provider.defaultHostMemMb -
-        (Number(config.BINPACK_RESERVED_MEM_MB) || 1024),
+      defaultMemMb - (Number(config.BINPACK_RESERVED_MEM_MB) || 1024),
     );
     const perHost = Math.min(
       Math.floor(usableCpus / spec.cpus),
@@ -594,7 +635,7 @@ export class BinPackHostCluster {
     );
     let stagingCount = 0;
     for (const host of this.hosts.values()) {
-      if (host.state === "staging") {
+      if (host.state === "staging" && !host.isStatic) {
         stagingCount += 1;
       }
     }
@@ -619,6 +660,8 @@ export class BinPackHostCluster {
       return {
         hostId: h.hostId,
         ip: h.ip,
+        isStatic: h.isStatic,
+        quickSync: h.quickSync,
         state: h.state,
         activeContainers: h.activeContainers,
         usedCpus: h.usedCpus,
@@ -688,7 +731,9 @@ export class BinPackHostCluster {
 
       const ready = await this.waitForContainerReady(hostAddr);
       if (!ready) {
-        throw new Error(`container ${createdContainerId} on ${hostAddr} timed out`);
+        throw new Error(
+          `container ${createdContainerId} on ${hostAddr} timed out`,
+        );
       }
 
       const vmid = `${host.hostId}:${createdContainerId}`;
@@ -748,8 +793,8 @@ export class BinPackHostCluster {
       }
     }
 
-    await postgres.query(
-      `DELETE FROM vbrowser WHERE pool = $1 AND vmid = $2`,
+    const { rows: deletedRows } = await postgres.query(
+      `DELETE FROM vbrowser WHERE pool = $1 AND vmid = $2 RETURNING data`,
       [poolName, vmid],
     );
 
@@ -761,11 +806,10 @@ export class BinPackHostCluster {
     const containerId = vmid.slice(sepIdx + 1);
     let ip = this.hosts.get(hostId)?.ip;
     if (!ip) {
-      const { rows } = await postgres.query(
-        `SELECT ip FROM vbrowser_host WHERE cluster = $1 AND "hostId" = $2`,
-        [this.clusterName, hostId],
-      );
-      ip = rows[0]?.ip;
+      const savedHost: string | undefined = deletedRows[0]?.data?.host;
+      if (savedHost) {
+        ip = savedHost.split(":")[0];
+      }
     }
     if (!ip) {
       return;
@@ -782,40 +826,37 @@ export class BinPackHostCluster {
     }
   };
 
-  private loadHostsFromDb = async () => {
-    const { rows } = await postgres.query(
-      `SELECT "hostId", ip, state, "creationTime", "totalCpus", "totalMemMb"
-       FROM vbrowser_host
-       WHERE cluster = $1`,
-      [this.clusterName],
-    );
+  private syncCloudHosts = async () => {
+    if (!this.provider) {
+      return;
+    }
+    const cloudHosts = await this.provider.listHosts(this.getTag());
     const seen = new Set<string>();
-    for (const row of rows) {
-      const hostId = String(row.hostId);
-      seen.add(hostId);
-      const existing = this.hosts.get(hostId);
+    for (const ch of cloudHosts) {
+      seen.add(ch.hostId);
+      const existing = this.hosts.get(ch.hostId);
       if (!existing) {
-        this.hosts.set(hostId, {
-          hostId,
-          ip: row.ip || "",
-          state: row.state,
-          creationTime: new Date(row.creationTime).getTime(),
-          totalCpus: Number(row.totalCpus) || this.provider.defaultHostCpus,
-          totalMemMb: Number(row.totalMemMb) || this.provider.defaultHostMemMb,
+        this.hosts.set(ch.hostId, {
+          hostId: ch.hostId,
+          ip: ch.ip,
+          isStatic: false,
+          state: "staging",
+          creationTime: ch.creationTime,
+          totalCpus: this.provider.defaultHostCpus,
+          totalMemMb: this.provider.defaultHostMemMb,
           usedCpus: 0,
           usedMemMb: 0,
           activeContainers: 0,
           maxSlots: 64,
+          quickSync: false,
         });
-      } else {
-        existing.state = row.state;
-        if (row.ip) {
-          existing.ip = row.ip;
-        }
+      } else if (ch.ip && !existing.ip) {
+        existing.ip = ch.ip;
       }
     }
-    for (const hostId of this.hosts.keys()) {
-      if (!seen.has(hostId)) {
+    // Drop cloud hosts that no longer exist in the provider
+    for (const [hostId, host] of this.hosts.entries()) {
+      if (!host.isStatic && !seen.has(hostId)) {
         this.hosts.delete(hostId);
       }
     }
@@ -823,30 +864,7 @@ export class BinPackHostCluster {
 
   private refreshHostHealth = async (hostId: string) => {
     const host = this.hosts.get(hostId);
-    if (!host || host.state === "draining") {
-      return;
-    }
-
-    if (!host.ip) {
-      const remote = await this.provider.getHost(hostId);
-      if (!remote) {
-        await postgres.query(
-          `DELETE FROM vbrowser_host WHERE cluster = $1 AND "hostId" = $2`,
-          [this.clusterName, hostId],
-        );
-        this.hosts.delete(hostId);
-        return;
-      }
-      if (remote.ip) {
-        host.ip = remote.ip;
-        await postgres.query(
-          `UPDATE vbrowser_host SET ip = $3 WHERE cluster = $1 AND "hostId" = $2`,
-          [this.clusterName, hostId, remote.ip],
-        );
-      }
-    }
-
-    if (!host.ip) {
+    if (!host || host.state === "draining" || !host.ip) {
       return;
     }
 
@@ -859,73 +877,62 @@ export class BinPackHostCluster {
       host.totalCpus = Number(health.totalCpus) || host.totalCpus;
       host.totalMemMb = Number(health.totalMemMb) || host.totalMemMb;
       host.maxSlots = Number(health.maxSlots) || 64;
+      host.quickSync = Boolean(health.quickSync);
       host.activeContainers = containers.length;
       host.usedCpus = containers.reduce((sum, c) => sum + (c.cpus || 0), 0);
       host.usedMemMb = containers.reduce((sum, c) => sum + (c.memMb || 0), 0);
 
       if (host.state === "staging") {
         host.state = "ready";
-        await postgres.query(
-          `UPDATE vbrowser_host SET state = 'ready', "totalCpus" = $3, "totalMemMb" = $4
-           WHERE cluster = $1 AND "hostId" = $2`,
-          [this.clusterName, hostId, host.totalCpus, host.totalMemMb],
-        );
         console.log(
-          "[BINPACK-HOST] %s: host %s (%s) ready (%d vCPU, %d MB)",
+          "[BINPACK-HOST] %s: host %s (%s) ready (%d vCPU, %d MB, quickSync=%s)",
           this.clusterName,
           hostId,
           host.ip,
           host.totalCpus,
           host.totalMemMb,
+          host.quickSync,
         );
       }
     } catch {
-      // Host still booting or temporarily unreachable
+      // Static host temporarily unreachable or cloud host still booting
+      if (host.isStatic && host.state === "ready") {
+        host.state = "staging";
+      }
     }
   };
 
   private launchHost = async () => {
-    if (this.scalingHost) {
+    if (!this.provider || this.scalingHost) {
       return;
     }
     this.scalingHost = true;
     try {
       const name = `vbrowser-host-${this.region.toLowerCase()}-${Date.now().toString(36)}`;
-      const { hostId, ip } = await this.provider.createHost(
+      const created = await this.provider.createHost(
         name,
         this.getTag(),
         this.region,
       );
-      await postgres.query(
-        `INSERT INTO vbrowser_host(cluster, "hostId", ip, state, "creationTime", "totalCpus", "totalMemMb", image)
-         VALUES($1, $2, $3, 'staging', NOW(), $4, $5, $6)
-         ON CONFLICT(cluster, "hostId") DO NOTHING`,
-        [
-          this.clusterName,
-          hostId,
-          ip || null,
-          this.provider.defaultHostCpus,
-          this.provider.defaultHostMemMb,
-          this.provider.imageId,
-        ],
-      );
-      this.hosts.set(hostId, {
-        hostId,
-        ip,
+      this.hosts.set(created.hostId, {
+        hostId: created.hostId,
+        ip: created.ip,
+        isStatic: false,
         state: "staging",
-        creationTime: Date.now(),
+        creationTime: created.creationTime,
         totalCpus: this.provider.defaultHostCpus,
         totalMemMb: this.provider.defaultHostMemMb,
         usedCpus: 0,
         usedMemMb: 0,
         activeContainers: 0,
         maxSlots: 64,
+        quickSync: false,
       });
       console.log(
         "[BINPACK-SCALE-UP] %s: launched host %s (%s)",
         this.clusterName,
-        hostId,
-        ip || "pending-ip",
+        created.hostId,
+        created.ip || "pending-ip",
       );
     } catch (e) {
       console.warn("[BINPACK-SCALE-UP-ERROR]", this.clusterName, e);
@@ -935,12 +942,14 @@ export class BinPackHostCluster {
   };
 
   public reconcileAutoscale = async () => {
+    if (!this.provider) {
+      return;
+    }
     const allHosts = Array.from(this.hosts.values());
     const activeHosts = allHosts.filter((h) => h.state !== "draining");
     const minHosts = this.getMinHosts();
     const maxHosts = this.getMaxHosts();
 
-    // Calculate required headroom: configured spare + queued demand across all attached pools
     let queuedCpus = 0;
     let queuedMemMb = 0;
     for (const pool of this.pools.values()) {
@@ -959,7 +968,7 @@ export class BinPackHostCluster {
     let availableCpus = 0;
     let availableMemMb = 0;
     for (const h of allHosts) {
-      if (h.state === "ready" || h.state === "staging") {
+      if (h.state === "ready" || (h.state === "staging" && !h.isStatic)) {
         const cap = getAllocatableCapacity(h);
         availableCpus += cap.freeCpus;
         availableMemMb += cap.freeMemMb;
@@ -977,7 +986,6 @@ export class BinPackHostCluster {
       return;
     }
 
-    // Scale down an empty host if we have excess headroom and it's near its hourly boundary
     const toTerminate = selectHostToTerminate(allHosts, {
       minHosts,
       spareCpus: requiredFreeCpus,
@@ -987,14 +995,10 @@ export class BinPackHostCluster {
     if (toTerminate) {
       toTerminate.state = "draining";
       console.log(
-        "[BINPACK-SCALE-DOWN] %s: terminating idle host %s (%s)",
+        "[BINPACK-SCALE-DOWN] %s: terminating idle cloud host %s (%s)",
         this.clusterName,
         toTerminate.hostId,
         toTerminate.ip,
-      );
-      await postgres.query(
-        `DELETE FROM vbrowser_host WHERE cluster = $1 AND "hostId" = $2`,
-        [this.clusterName, toTerminate.hostId],
       );
       this.hosts.delete(toTerminate.hostId);
       try {
@@ -1072,36 +1076,6 @@ export class BinPackHostCluster {
         );
       }
     }
-
-    // 3. Reconcile cloud host VMs against vbrowser_host
-    try {
-      const cloudHosts = await this.provider.listHosts(this.getTag());
-      const knownHostIds = new Set(this.hosts.keys());
-      for (const ch of cloudHosts) {
-        if (!knownHostIds.has(ch.hostId)) {
-          console.log(
-            "[BINPACK-CLEANUP] adopting untracked cloud host %s (%s)",
-            ch.hostId,
-            ch.ip,
-          );
-          await postgres.query(
-            `INSERT INTO vbrowser_host(cluster, "hostId", ip, state, "creationTime", "totalCpus", "totalMemMb", image)
-             VALUES($1, $2, $3, 'staging', NOW(), $4, $5, $6)
-             ON CONFLICT(cluster, "hostId") DO NOTHING`,
-            [
-              this.clusterName,
-              ch.hostId,
-              ch.ip || null,
-              this.provider.defaultHostCpus,
-              this.provider.defaultHostMemMb,
-              this.provider.imageId,
-            ],
-          );
-        }
-      }
-    } catch (e) {
-      console.warn("[BINPACK-CLEANUP-CLOUD-ERROR]", this.clusterName, e);
-    }
   };
 
   public start = () => {
@@ -1114,7 +1088,7 @@ export class BinPackHostCluster {
     setImmediate(async () => {
       while (true) {
         try {
-          await this.loadHostsFromDb();
+          await this.syncCloudHosts();
           await Promise.allSettled(
             Array.from(this.hosts.keys()).map((id) =>
               this.refreshHostHealth(id),
@@ -1129,20 +1103,23 @@ export class BinPackHostCluster {
       }
     });
 
-    setImmediate(async () => {
-      // Wait one poll cycle so initial host state is loaded before autoscaling
-      await new Promise((resolve) => setTimeout(resolve, HOST_POLL_INTERVAL_MS));
-      while (true) {
-        try {
-          await this.reconcileAutoscale();
-        } catch (e) {
-          console.warn("[BINPACK-AUTOSCALE-ERROR]", this.clusterName, e);
-        }
+    if (this.provider) {
+      setImmediate(async () => {
         await new Promise((resolve) =>
-          setTimeout(resolve, HOST_AUTOSCALE_INTERVAL_MS),
+          setTimeout(resolve, HOST_POLL_INTERVAL_MS),
         );
-      }
-    });
+        while (true) {
+          try {
+            await this.reconcileAutoscale();
+          } catch (e) {
+            console.warn("[BINPACK-AUTOSCALE-ERROR]", this.clusterName, e);
+          }
+          await new Promise((resolve) =>
+            setTimeout(resolve, HOST_AUTOSCALE_INTERVAL_MS),
+          );
+        }
+      });
+    }
 
     setImmediate(async () => {
       while (true) {
@@ -1161,13 +1138,20 @@ export class BinPackHostCluster {
 
 const clusterRegistry = new Map<string, BinPackHostCluster>();
 
-export function getOrCreateHetznerBinPackCluster(
+export function getOrCreateBinPackCluster(
+  providerName: "BinPack" | "HetznerBinPack",
   region: PoolRegion,
 ): BinPackHostCluster {
-  const key = `HetznerBinPack:${region}`;
+  const key = `${providerName}:${region}`;
   let cluster = clusterRegistry.get(key);
   if (!cluster) {
-    cluster = new BinPackHostCluster(new HetznerHostProvider(), region);
+    const hostProvider =
+      providerName === "HetznerBinPack" &&
+      config.HETZNER_TOKEN &&
+      config.HETZNER_HOST_IMAGE
+        ? new HetznerHostProvider()
+        : null;
+    cluster = new BinPackHostCluster(providerName, region, hostProvider);
     clusterRegistry.set(key, cluster);
   }
   return cluster;

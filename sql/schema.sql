@@ -63,17 +63,3 @@ CREATE UNIQUE INDEX on vbrowser(pool, vmid);
 CREATE INDEX on vbrowser(pool, state);
 CREATE INDEX on vbrowser("roomId");
 CREATE INDEX on vbrowser(uid);
-
-CREATE TABLE vbrowser_host(
-  id bigserial PRIMARY KEY, -- numeric sequence ID
-  cluster text NOT NULL, -- name of the bin-packing host cluster, e.g. HetznerBinPackEU
-  "hostId" text NOT NULL, -- cloud provider server ID
-  ip text, -- public IPv4 of the host VM
-  state text NOT NULL, -- staging, ready, draining
-  "creationTime" timestamp with time zone NOT NULL, -- time the host VM was created
-  "totalCpus" int NOT NULL DEFAULT 0, -- reported host vCPU count
-  "totalMemMb" int NOT NULL DEFAULT 0, -- reported host RAM in MB
-  image text -- snapshot image ID used for this host
-);
-CREATE UNIQUE INDEX on vbrowser_host(cluster, "hostId");
-CREATE INDEX on vbrowser_host(cluster, state);

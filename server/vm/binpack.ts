@@ -4,18 +4,21 @@ import { imageName, type PoolConfig } from "./utils.ts";
 import {
   BinPackHostCluster,
   getContainerSpec,
-  getOrCreateHetznerBinPackCluster,
+  getOrCreateBinPackCluster,
+  parseStaticHostList,
 } from "./binpackHostCluster.ts";
 
 /**
  * 2-tier bin-packing VMManager.
  *
- * Instead of provisioning 1 cloud VM per session and maintaining warm idle VM
- * buffers, this manager shares a region-wide BinPackHostCluster of larger host
- * VMs and starts/stops isolated vbrowser Docker containers on demand.
+ * Supports two modes via VM_MANAGER_CONFIG (no extra DB table required):
+ * - Static hosts (`BinPack`): e.g. `BinPack:standard:EU:0:32:1.2.3.4;5.6.7.8`
+ *   for Hetzner Server Auction / dedicated hosts running vbrowser-host-agent.py.
+ * - Dynamic Hetzner Cloud burst (`HetznerBinPack`): optionally combines static
+ *   hosts from `hostname` with autoscaled Hetzner Cloud host VMs.
  */
-export class HetznerBinPack extends VMManager {
-  id = "HetznerBinPack";
+export class BinPackVMManager extends VMManager {
+  id: string;
   size = config.HETZNER_HOST_SERVER_TYPE || "cpx51";
   largeSize = config.HETZNER_HOST_SERVER_TYPE || "cpx51";
   minRetries = 0;
@@ -26,7 +29,11 @@ export class HetznerBinPack extends VMManager {
 
   constructor(poolConfig: PoolConfig) {
     super(poolConfig);
-    this.cluster = getOrCreateHetznerBinPackCluster(poolConfig.region);
+    const providerName =
+      poolConfig.provider === "HetznerBinPack" ? "HetznerBinPack" : "BinPack";
+    this.id = providerName;
+    this.cluster = getOrCreateBinPackCluster(providerName, poolConfig.region);
+    this.cluster.registerStaticHosts(parseStaticHostList(poolConfig.hostname));
   }
 
   public getClusterStats = () => {
@@ -64,7 +71,6 @@ export class HetznerBinPack extends VMManager {
   };
 
   public override getAvailableVBrowsers = async (): Promise<string[]> => {
-    // On-demand containers are created at assignment time rather than pre-staged
     return [];
   };
 
@@ -108,7 +114,7 @@ export class HetznerBinPack extends VMManager {
   };
 
   protected startVM = async (_name: string): Promise<string> => {
-    throw new Error("HetznerBinPack allocates containers on demand via assignVM");
+    throw new Error(`${this.id} allocates containers on demand via assignVM`);
   };
 
   protected rebootVM = async (_id: string): Promise<void> => {};
@@ -120,7 +126,7 @@ export class HetznerBinPack extends VMManager {
   };
 
   public getVM = async (_id: string): Promise<VM> => {
-    throw new Error("HetznerBinPack manages containers via BinPackHostCluster");
+    throw new Error(`${this.id} manages containers via BinPackHostCluster`);
   };
 
   protected listVMs = async (_filter: string): Promise<VM[]> => {
@@ -134,6 +140,9 @@ export class HetznerBinPack extends VMManager {
   protected mapServerObject = (server: any): VM => server;
 
   public updateSnapshot = async (): Promise<string> => {
+    if (!this.cluster.provider) {
+      throw new Error(`${this.id} has no cloud host provider configured`);
+    }
     return this.cluster.provider.updateSnapshot(this.region);
   };
 }
