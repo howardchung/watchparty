@@ -176,6 +176,8 @@ app.get("/stats", async (_req, res) => {
         availableVBrowsers,
         stagingVBrowsers,
         bufferSize: vmManager.getTargetBuffer(),
+        arrivalRatePerMin: Number(vmManager.getArrivalRatePerMin().toFixed(2)),
+        avgBootTimeMs: vmManager.getAvgBootTimeMs(),
         queuedCount: vmManager.getQueuedCount(),
         size,
       };

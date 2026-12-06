@@ -8,6 +8,15 @@ const incrInterval = 5 * 1000;
 const decrInterval = 15 * 1000;
 const cleanupInterval = 5 * 60 * 1000;
 
+const BUFFER_SHORT_WINDOW_MS = 2 * 60 * 1000;
+const BUFFER_LONG_WINDOW_MS = 10 * 60 * 1000;
+const DEFAULT_BOOT_TIME_MS = 60 * 1000;
+const MIN_BOOT_TIME_MS = 10 * 1000;
+const MAX_BOOT_TIME_MS = 180 * 1000;
+const BOOT_TIME_EWMA_ALPHA = 0.2;
+const BUFFER_SAFETY_FACTOR = 1.5;
+const MAX_BUFFER_RATIO = 0.1;
+
 // If postgres isn't configured we can still run in stateless mode
 // Only start/get/terminate can be used, otherwise exception will be thrown
 const postgres = !pg ? (null as unknown as Client) : pg;
@@ -19,6 +28,9 @@ export abstract class VMManager {
   private minSize = 0;
   protected hostname: string | undefined;
   private queueCountProvider: () => number = () => 0;
+  private assignmentTimestamps: number[] = [];
+  private stagingStartTimes = new Map<string, number>();
+  private avgBootTimeMs = DEFAULT_BOOT_TIME_MS;
 
   constructor({ isLarge, region, limitSize, minSize, hostname }: PoolConfig) {
     this.isLarge = isLarge;
@@ -52,26 +64,72 @@ export abstract class VMManager {
     return this.queueCountProvider();
   };
 
-  public getTargetBuffer = () => {
-    let buffer = this.limitSize * 0.02;
-    // If ramping config, adjust buffer based on the hour
-    // During ramp down hours, keep a smaller buffer
-    // During ramp up hours, keep a larger buffer
-    // const rampDownHours = config.VM_POOL_RAMP_DOWN_HOURS.split(",").map(Number);
-    // const rampUpHours = config.VM_POOL_RAMP_UP_HOURS.split(",").map(Number);
-    // const nowHour = new Date().getUTCHours();
-    // const isRampDown =
-    //   rampDownHours.length &&
-    //   pointInInterval24(nowHour, rampDownHours[0], rampDownHours[1]);
-    // const isRampUp =
-    //   rampUpHours.length &&
-    //   pointInInterval24(nowHour, rampUpHours[0], rampUpHours[1]);
-    // if (isRampDown) {
-    //   buffer *= 0.5;
-    // } else if (isRampUp) {
-    //   buffer *= 1.5;
-    // }
-    return Math.ceil(buffer);
+  private pruneAssignmentTimestamps = (now = Date.now()) => {
+    const cutoff = now - BUFFER_LONG_WINDOW_MS;
+    let firstValid = 0;
+    while (
+      firstValid < this.assignmentTimestamps.length &&
+      this.assignmentTimestamps[firstValid] < cutoff
+    ) {
+      firstValid += 1;
+    }
+    if (firstValid > 0) {
+      this.assignmentTimestamps = this.assignmentTimestamps.slice(firstValid);
+    }
+  };
+
+  public recordAssignment = (now = Date.now()) => {
+    this.assignmentTimestamps.push(now);
+    this.pruneAssignmentTimestamps(now);
+  };
+
+  public recordBootTime = (durationMs: number) => {
+    if (!Number.isFinite(durationMs) || durationMs <= 0) {
+      return;
+    }
+    const clamped = Math.min(
+      MAX_BOOT_TIME_MS,
+      Math.max(MIN_BOOT_TIME_MS, durationMs),
+    );
+    this.avgBootTimeMs =
+      BOOT_TIME_EWMA_ALPHA * clamped +
+      (1 - BOOT_TIME_EWMA_ALPHA) * this.avgBootTimeMs;
+  };
+
+  public getAvgBootTimeMs = () => {
+    return Math.round(this.avgBootTimeMs);
+  };
+
+  public getArrivalRatePerMin = (now = Date.now()) => {
+    this.pruneAssignmentTimestamps(now);
+    const shortCutoff = now - BUFFER_SHORT_WINDOW_MS;
+    let shortCount = 0;
+    for (let i = this.assignmentTimestamps.length - 1; i >= 0; i -= 1) {
+      if (this.assignmentTimestamps[i] >= shortCutoff) {
+        shortCount += 1;
+      } else {
+        break;
+      }
+    }
+    const longRatePerMs =
+      this.assignmentTimestamps.length / BUFFER_LONG_WINDOW_MS;
+    const shortRatePerMs = shortCount / BUFFER_SHORT_WINDOW_MS;
+    return Math.max(shortRatePerMs, longRatePerMs) * 60 * 1000;
+  };
+
+  public getTargetBuffer = (now = Date.now()) => {
+    if (this.limitSize <= 0) {
+      return 0;
+    }
+    const arrivalRatePerMs = this.getArrivalRatePerMin(now) / (60 * 1000);
+    const expectedDuringBoot = arrivalRatePerMs * this.avgBootTimeMs;
+    const dynamicBuffer = Math.ceil(expectedDuringBoot * BUFFER_SAFETY_FACTOR);
+    const minBuffer = 1;
+    const maxBuffer = Math.max(
+      minBuffer,
+      Math.ceil(this.limitSize * MAX_BUFFER_RATIO),
+    );
+    return Math.min(maxBuffer, Math.max(minBuffer, dynamicBuffer));
   };
 
   public getCurrentSize = async () => {
@@ -155,6 +213,7 @@ export abstract class VMManager {
     if (!vm) {
       return;
     }
+    this.recordAssignment();
     return { ...vm, pass, assignTime: Date.now() };
   };
 
@@ -216,6 +275,7 @@ export abstract class VMManager {
         [this.getPoolName(), vmid],
       );
       console.log("UPSERT", result.rowCount);
+      this.stagingStartTimes.set(String(vmid), Date.now());
       // Normally this should be an update, but we could insert if:
       // if cleaning up a VM we didn't record in db on create
       // if we resized down and deleted db row but didn't complete the termination
@@ -235,12 +295,14 @@ export abstract class VMManager {
     VALUES($1, $2, NOW(), 'staging', $3)`,
       [this.getPoolName(), id, this.imageId],
     );
+    this.stagingStartTimes.set(String(id), Date.now());
     redisCount("vBrowserLaunches");
     return id;
   };
 
   protected terminateVMWrapper = async (vmid: string) => {
     console.log("[TERMINATE]", this.getPoolName(), vmid);
+    this.stagingStartTimes.delete(String(vmid));
     // Update the DB before calling terminate
     // If we don't actually complete the termination, cleanup will reset it
     const { command, rowCount } = await postgres.query(
@@ -449,6 +511,7 @@ export abstract class VMManager {
             console.warn(e);
             if (e.status === 404) {
               // Remove the VM because the provider says it doesn't exist
+              this.stagingStartTimes.delete(String(vmid));
               await postgres.query("DELETE FROM vbrowser WHERE id = $1", [
                 rowid,
               ]);
@@ -524,10 +587,17 @@ export abstract class VMManager {
           }
           const pass = await resp2.text();
           // password is a uuid so it should never match the previous value, if it does we probably didn't reset properly
-          const { rows } = await postgres.query(
+          const { rowCount } = await postgres.query(
             `UPDATE vbrowser SET state = 'available', pass = $2 WHERE id = $1 AND pass IS DISTINCT FROM $2`,
             [rowid, pass],
           );
+          if (rowCount) {
+            const startedAt = this.stagingStartTimes.get(String(vmid));
+            if (startedAt !== undefined) {
+              this.recordBootTime(Date.now() - startedAt);
+              this.stagingStartTimes.delete(String(vmid));
+            }
+          }
           // console.log(rows);
           await redis?.lpush("vBrowserStageRetries", retryCount);
           await redis?.ltrim("vBrowserStageRetries", 0, 19);
@@ -606,14 +676,6 @@ export abstract class VMManager {
   protected abstract attachToNetwork: (id: string) => Promise<void>;
   protected abstract mapServerObject: (server: any) => VM;
   public abstract updateSnapshot: () => Promise<string>;
-}
-
-function pointInInterval24(x: number, a: number, b: number) {
-  return nonNegativeMod(x - a, 24) <= nonNegativeMod(b - a, 24);
-}
-
-function nonNegativeMod(n: number, m: number) {
-  return ((n % m) + m) % m;
 }
 
 export interface VM {
