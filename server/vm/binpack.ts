@@ -207,22 +207,31 @@ class BinPackHostCluster {
     return false;
   };
 
-  public getAvailableSlotsFor = (isLarge: boolean): number => {
+  public getAvailableSlotIdsFor = (isLarge: boolean): string[] => {
     const spec = getContainerSpec(isLarge);
-    let slots = 0;
+    const slotIds: string[] = [];
     for (const host of this.hosts.values()) {
       if (host.state !== "ready") {
         continue;
       }
       const cap = getAllocatableCapacity(host);
-      const fit = Math.min(
-        Math.floor(cap.freeCpus / spec.cpus),
-        Math.floor(cap.freeMemMb / spec.memMb),
-        cap.freeSlots,
+      const fit = Math.max(
+        0,
+        Math.min(
+          Math.floor(cap.freeCpus / spec.cpus),
+          Math.floor(cap.freeMemMb / spec.memMb),
+          cap.freeSlots,
+        ),
       );
-      slots += Math.max(0, fit);
+      for (let i = 0; i < fit; i++) {
+        slotIds.push(`${host.ip}:slot-${i}`);
+      }
     }
-    return slots;
+    return slotIds;
+  };
+
+  public getAvailableSlotsFor = (isLarge: boolean): number => {
+    return this.getAvailableSlotIdsFor(isLarge).length;
   };
 
   public getClusterStats = () => {
@@ -607,7 +616,13 @@ export class BinPackVMManager extends VMManager {
   };
 
   public override getAvailableVBrowsers = async (): Promise<string[]> => {
-    return [];
+    const slotIds = this.cluster.getAvailableSlotIdsFor(this.isLarge);
+    const limit = this.getLimitSize();
+    if (limit > 0) {
+      const current = await this.getCurrentSize();
+      return slotIds.slice(0, Math.max(0, limit - current));
+    }
+    return slotIds;
   };
 
   public override getStagingVBrowsers = async (): Promise<string[]> => {
