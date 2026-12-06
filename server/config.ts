@@ -9,6 +9,7 @@ try {
 const defaults = {
   REDIS_URL: "", // Optional, for metrics
   DATABASE_URL: "", // Optional, for permanent rooms and VBrowser management
+  DATABASE_SSL_CA_FILE: "", // Optional, filename of a CA certificate to verify the Postgres server certificate against
   YOUTUBE_API_KEY: "", // Optional, provide one to enable searching YouTube
   NODE_ENV: "", // Usually, you should let process.env.NODE_ENV override this
   FIREBASE_ADMIN_SDK_CONFIG: "", // Optional, for features requiring sign-in/authentication
