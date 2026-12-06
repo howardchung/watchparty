@@ -20,6 +20,9 @@ PORT = int(os.environ.get("BINPACK_HOST_AGENT_PORT", "4000"))
 ADMIN_KEY = os.environ.get("VBROWSER_ADMIN_KEY", "")
 DEFAULT_IMAGE = os.environ.get("VBROWSER_IMAGE", "howardc93/vbrowser")
 MAX_SLOTS = int(os.environ.get("BINPACK_MAX_SLOTS", "64"))
+QUICKSYNC_MODE = os.environ.get("BINPACK_QUICKSYNC", "auto").lower()
+VAAPI_DRIVER = os.environ.get("BINPACK_VAAPI_DRIVER", "iHD")
+DRI_RENDER_NODE = "/dev/dri/renderD128"
 BASE_HTTP_PORT = 5000
 BASE_UDP_PORT = 59000
 UDP_PORTS_PER_SLOT = 100
@@ -37,6 +40,12 @@ class HttpError(Exception):
         super().__init__(message)
         self.status = status
         self.message = message
+
+
+def has_quicksync() -> bool:
+    if QUICKSYNC_MODE in ("0", "false", "no", "off"):
+        return False
+    return os.path.exists(DRI_RENDER_NODE)
 
 
 def get_total_mem_mb() -> int:
@@ -165,8 +174,14 @@ def create_container(opts: dict) -> dict:
             f"NEKO_EPR=:{udp_start}-{udp_end}",
             "-e",
             "NEKO_H264=1",
-            image,
         ]
+        if has_quicksync():
+            args.extend([
+                "--device=/dev/dri:/dev/dri",
+                "-e",
+                f"LIBVA_DRIVER_NAME={VAAPI_DRIVER}",
+            ])
+        args.append(image)
         container_id = run_docker(args).strip()
         return {
             "id": container_id,
@@ -232,6 +247,7 @@ class AgentHandler(BaseHTTPRequestHandler):
                     "totalCpus": os.cpu_count() or 0,
                     "totalMemMb": get_total_mem_mb(),
                     "maxSlots": MAX_SLOTS,
+                    "quickSync": has_quicksync(),
                     "containers": containers,
                 })
                 return
