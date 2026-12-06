@@ -17,6 +17,7 @@
 //   --vmworker-ip <ip>        If UFW is active, restrict agent port to this IP
 //   --region <US|USW|EU>      Region label for suggested VM_MANAGER_CONFIG (default: EU)
 //   --reboot                  Automatically reboot if i915 changes require it
+//   --dry-run                 Print the commands and systemd unit without connecting or modifying the host
 
 import fs from "node:fs";
 import path from "node:path";
@@ -36,6 +37,7 @@ const { values } = parseArgs({
     "vmworker-ip": { type: "string", default: process.env.VMWORKER_IP || "" },
     region: { type: "string", default: "EU" },
     reboot: { type: "boolean", default: false },
+    "dry-run": { type: "boolean", default: false },
   },
 });
 
@@ -58,6 +60,7 @@ const vbrowserImage = values.image || "howardc93/vbrowser";
 const vmworkerIp = values["vmworker-ip"] || "";
 const region = values.region || "EU";
 const autoReboot = Boolean(values.reboot);
+const dryRun = Boolean(values["dry-run"]);
 
 const localAgentPath = path.resolve(import.meta.dirname, "vbrowser-host-agent.py");
 if (!fs.existsSync(localAgentPath)) {
@@ -66,6 +69,10 @@ if (!fs.existsSync(localAgentPath)) {
 }
 
 async function execOrThrow(ssh: NodeSSH, cmd: string): Promise<string> {
+  if (dryRun) {
+    console.log(`[dry-run] ssh ${values.user}@${host} <<'CMD'\n${cmd}\nCMD`);
+    return "";
+  }
   const res = await ssh.execCommand(cmd);
   if (res.stdout.trim()) {
     console.log(res.stdout.trim());
@@ -81,22 +88,30 @@ async function execOrThrow(ssh: NodeSSH, cmd: string): Promise<string> {
 
 async function main() {
   const ssh = new NodeSSH();
-  const privateKey = process.env.DOCKER_VM_HOST_SSH_KEY_BASE64
-    ? Buffer.from(process.env.DOCKER_VM_HOST_SSH_KEY_BASE64, "base64").toString("utf8")
-    : fs.readFileSync(values.key!, "utf8");
+  if (dryRun) {
+    console.log(`==> [dry-run] Would connect to ${values.user}@${host} (key: ${values.key})`);
+  } else {
+    const privateKey = process.env.DOCKER_VM_HOST_SSH_KEY_BASE64
+      ? Buffer.from(process.env.DOCKER_VM_HOST_SSH_KEY_BASE64, "base64").toString("utf8")
+      : fs.readFileSync(values.key!, "utf8");
 
-  console.log(`==> Connecting to ${values.user}@${host}...`);
-  await ssh.connect({
-    host,
-    username: values.user,
-    privateKey,
-  });
+    console.log(`==> Connecting to ${values.user}@${host}...`);
+    await ssh.connect({
+      host,
+      username: values.user,
+      privateKey,
+    });
+  }
 
   try {
     console.log("==> [1/6] Checking CPU and disabling unattended-upgrades");
-    const cpuCheck = await ssh.execCommand("grep -qi GenuineIntel /proc/cpuinfo && echo intel || echo other");
-    if (cpuCheck.stdout.trim() !== "intel") {
-      console.warn("Warning: non-Intel CPU detected; Intel Quick Sync (/dev/dri) may not be available.");
+    if (!dryRun) {
+      const cpuCheck = await ssh.execCommand("grep -qi GenuineIntel /proc/cpuinfo && echo intel || echo other");
+      if (cpuCheck.stdout.trim() !== "intel") {
+        console.warn("Warning: non-Intel CPU detected; Intel Quick Sync (/dev/dri) may not be available.");
+      }
+    } else {
+      console.log("[dry-run] Check /proc/cpuinfo for GenuineIntel");
     }
     await execOrThrow(
       ssh,
@@ -160,7 +175,11 @@ docker pull ${JSON.stringify(vbrowserImage)}
     );
 
     console.log("==> [5/6] Uploading vbrowser-host-agent.py and installing systemd service");
-    await ssh.putFile(localAgentPath, "/usr/local/bin/vbrowser-host-agent.py");
+    if (dryRun) {
+      console.log(`[dry-run] sftp put ${localAgentPath} -> /usr/local/bin/vbrowser-host-agent.py`);
+    } else {
+      await ssh.putFile(localAgentPath, "/usr/local/bin/vbrowser-host-agent.py");
+    }
 
     const unitFile = [
       "[Unit]",
@@ -185,7 +204,17 @@ docker pull ${JSON.stringify(vbrowserImage)}
       "",
     ].join("\n");
 
-    const unitB64 = Buffer.from(unitFile, "utf8").toString("base64");
+    if (dryRun) {
+      const redactedUnit = unitFile.replace(
+        `VBROWSER_ADMIN_KEY=${adminKey}`,
+        "VBROWSER_ADMIN_KEY=<REDACTED>",
+      );
+      console.log(`[dry-run] /etc/systemd/system/vbrowser-host-agent.service:\n${redactedUnit}`);
+    }
+
+    const unitB64 = dryRun
+      ? "<BASE64_UNIT_FILE>"
+      : Buffer.from(unitFile, "utf8").toString("base64");
     const ufwCmd = vmworkerIp
       ? `ufw allow from ${JSON.stringify(vmworkerIp)} to any port ${agentPort} proto tcp`
       : `ufw allow ${agentPort}/tcp`;
@@ -207,27 +236,33 @@ fi
     );
 
     console.log("==> [6/6] Verifying Quick Sync and host agent");
-    const driCheck = await ssh.execCommand(
-      `[ -e /dev/dri/renderD128 ] && echo present || echo missing`,
-    );
-    if (driCheck.stdout.trim() === "present") {
-      console.log("/dev/dri/renderD128 is present!");
-      await ssh.execCommand(
-        `LIBVA_DRIVER_NAME=${JSON.stringify(vaapiDriver)} vainfo --display drm --device /dev/dri/renderD128 2>&1 | grep -E "Driver version|VAProfileH264" || true`,
-      ).then((r) => r.stdout.trim() && console.log(r.stdout.trim()));
+    if (dryRun) {
+      console.log(
+        `[dry-run] Verify /dev/dri/renderD128, vainfo (${vaapiDriver}), and GET http://127.0.0.1:${agentPort}/health`,
+      );
     } else {
-      console.log("/dev/dri/renderD128 is NOT present yet (reboot required).");
-      needsReboot = true;
-    }
+      const driCheck = await ssh.execCommand(
+        `[ -e /dev/dri/renderD128 ] && echo present || echo missing`,
+      );
+      if (driCheck.stdout.trim() === "present") {
+        console.log("/dev/dri/renderD128 is present!");
+        await ssh.execCommand(
+          `LIBVA_DRIVER_NAME=${JSON.stringify(vaapiDriver)} vainfo --display drm --device /dev/dri/renderD128 2>&1 | grep -E "Driver version|VAProfileH264" || true`,
+        ).then((r) => r.stdout.trim() && console.log(r.stdout.trim()));
+      } else {
+        console.log("/dev/dri/renderD128 is NOT present yet (reboot required).");
+        needsReboot = true;
+      }
 
-    const health = await ssh.execCommand(
-      `sleep 1 && curl -fsS -H "x-admin-key: ${adminKey}" "http://127.0.0.1:${agentPort}/health"`,
-    );
-    console.log("Agent /health:", health.stdout.trim() || health.stderr.trim());
+      const health = await ssh.execCommand(
+        `sleep 1 && curl -fsS -H "x-admin-key: ${adminKey}" "http://127.0.0.1:${agentPort}/health"`,
+      );
+      console.log("Agent /health:", health.stdout.trim() || health.stderr.trim());
 
-    if (needsReboot && autoReboot) {
-      console.log("Rebooting host now (--reboot set)...");
-      await ssh.execCommand("nohup reboot >/dev/null 2>&1 &");
+      if (needsReboot && autoReboot) {
+        console.log("Rebooting host now (--reboot set)...");
+        await ssh.execCommand("nohup reboot >/dev/null 2>&1 &");
+      }
     }
 
     console.log("\n============================================================");
@@ -240,7 +275,9 @@ fi
     console.log(`  BinPack:standard:${region}:0:32:${host},BinPack:large:${region}:0:16:${host}`);
     console.log("============================================================");
   } finally {
-    ssh.dispose();
+    if (!dryRun) {
+      ssh.dispose();
+    }
   }
 }
 
