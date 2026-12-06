@@ -92,7 +92,9 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
 
   private peers = new Map<string, WebRTCPeer>();
   private pruneTimers = new Map<string, number>();
-  private remoteStreams = new Map<string, MediaStream>();
+  private remoteAudioStreams = new Map<string, MediaStream>();
+  private remoteVideoStreams = new Map<string, MediaStream>();
+  private audioRefs = new Map<string, HTMLAudioElement>();
   private audioContext: AudioContext | null = null;
   private analysers = new Map<string, AnalyserEntry>();
   private speakingInterval: number | null = null;
@@ -159,7 +161,8 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
       this.peers.delete(key);
     }
     delete window.watchparty.videoPCs[key];
-    this.remoteStreams.delete(key);
+    this.remoteAudioStreams.delete(key);
+    this.remoteVideoStreams.delete(key);
     this.untrackAudioForSpeaking(key);
   };
 
@@ -215,44 +218,63 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
     }
   };
 
-  private applyPeerAudioSettings = (id: string, el?: HTMLVideoElement) => {
-    const videoEl = el ?? window.watchparty.videoRefs[id];
-    if (!videoEl) {
+  private applyPeerAudioSettings = (id: string, el?: HTMLAudioElement) => {
+    const audioEl = el ?? this.audioRefs.get(id);
+    if (!audioEl) {
       return;
     }
     const selfId = getOrCreateClientId();
     if (id === selfId) {
-      if (!videoEl.muted) {
-        videoEl.muted = true;
+      if (!audioEl.muted) {
+        audioEl.muted = true;
       }
       return;
     }
     const localMuted = Boolean(this.state.peerLocalMuted[id]);
     const volume = Math.max(0, Math.min(1, this.state.peerVolumes[id] ?? 1));
-    if (videoEl.muted !== localMuted) {
-      videoEl.muted = localMuted;
+    if (audioEl.muted !== localMuted) {
+      audioEl.muted = localMuted;
     }
-    if (Math.abs(videoEl.volume - volume) > 0.001) {
-      videoEl.volume = volume;
+    if (Math.abs(audioEl.volume - volume) > 0.001) {
+      audioEl.volume = volume;
     }
     if (
       this.state.selectedOutputId &&
-      typeof (videoEl as any).setSinkId === "function" &&
-      (videoEl as any).sinkId !== this.state.selectedOutputId
+      typeof (audioEl as any).setSinkId === "function" &&
+      (audioEl as any).sinkId !== this.state.selectedOutputId
     ) {
-      void (videoEl as any)
+      void (audioEl as any)
         .setSinkId(this.state.selectedOutputId)
         .catch(() => {});
     }
   };
 
-  private attachStreamToElement = (id: string, stream: MediaStream) => {
-    const el = window.watchparty.videoRefs[id];
-    if (el && el.srcObject !== stream) {
-      el.srcObject = stream;
-      void el.play().catch(() => {});
+  private attachAudioToElement = (id: string, stream: MediaStream) => {
+    const el = this.audioRefs.get(id);
+    if (el) {
+      if (el.srcObject !== stream) {
+        el.srcObject = stream;
+      }
+      if (el.paused) {
+        void el.play().catch(() => {});
+      }
     }
     this.applyPeerAudioSettings(id, el);
+  };
+
+  private attachVideoToElement = (id: string, stream: MediaStream) => {
+    const el = window.watchparty.videoRefs[id];
+    if (el) {
+      if (!el.muted) {
+        el.muted = true;
+      }
+      if (el.srcObject !== stream) {
+        el.srcObject = stream;
+      }
+      if (el.paused) {
+        void el.play().catch(() => {});
+      }
+    }
   };
 
   private startAudioMonitor = () => {
@@ -406,22 +428,44 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
       isPolite: !isOfferer,
       sendSignal: (msg) => this.sendSignal(id, msg),
       onTrack: (event: RTCTrackEvent) => {
-        // Keep a single stable MediaStream per peer so incoming video tracks never overwrite audio tracks
-        let stream = this.remoteStreams.get(id);
+        // Keep remote audio and video in separate MediaStreams so an idle/muted video track
+        // (e.g. voice-only calls) never stalls audio playback on a <video> element
+        const track = event.track;
+        const streamMap =
+          track.kind === "audio"
+            ? this.remoteAudioStreams
+            : this.remoteVideoStreams;
+        let stream = streamMap.get(id);
         if (!stream) {
           stream = new MediaStream();
-          this.remoteStreams.set(id, stream);
+          streamMap.set(id, stream);
         }
         stream.getTracks().forEach((existing) => {
-          if (existing.kind === event.track.kind && existing.id !== event.track.id) {
+          if (existing.kind === track.kind && existing.id !== track.id) {
             stream!.removeTrack(existing);
           }
         });
-        if (!stream.getTracks().includes(event.track)) {
-          stream.addTrack(event.track);
+        if (!stream.getTracks().includes(track)) {
+          stream.addTrack(track);
         }
-        this.attachStreamToElement(id, stream);
-        this.startAudioMonitor();
+        if (track.kind === "audio") {
+          this.attachAudioToElement(id, stream);
+          track.onunmute = () => {
+            const current = this.remoteAudioStreams.get(id);
+            if (current) {
+              this.attachAudioToElement(id, current);
+            }
+          };
+          this.startAudioMonitor();
+        } else if (track.kind === "video") {
+          this.attachVideoToElement(id, stream);
+          track.onunmute = () => {
+            const current = this.remoteVideoStreams.get(id);
+            if (current) {
+              this.attachVideoToElement(id, current);
+            }
+          };
+        }
       },
       onBeforeAnswer: async (pc) => {
         // Attach our local tracks to the transceivers created by the remote offer
@@ -545,7 +589,7 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
     const selfId = getOrCreateClientId();
     this.trackAudioForSpeaking(selfId, stream);
     this.setState({ inCall: true }, () => {
-      this.attachStreamToElement(selfId, stream);
+      this.attachVideoToElement(selfId, stream);
     });
 
     void this.refreshDevices();
@@ -567,7 +611,8 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
     Object.keys(videoPCs).forEach((key) => {
       delete videoPCs[key];
     });
-    this.remoteStreams.clear();
+    this.remoteAudioStreams.clear();
+    this.remoteVideoStreams.clear();
     this.teardownAudioMonitor();
     this.setState({ inCall: false, speakingIds: {} });
     this.socket.emit("CMD:leaveVideo");
@@ -627,7 +672,7 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
           ourStream.addTrack(newTrack);
           await this.replaceTrackOnAllPeers("video", newTrack);
           const selfId = getOrCreateClientId();
-          this.attachStreamToElement(selfId, ourStream);
+          this.attachVideoToElement(selfId, ourStream);
           void this.refreshDevices();
         }
       } catch (e) {
@@ -644,11 +689,42 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
     return Boolean(track && track.readyState === "live" && track.enabled);
   };
 
-  toggleAudioWebRTC = () => {
+  toggleAudioWebRTC = async () => {
     const ourStream = window.watchparty.ourStream;
-    const track = ourStream?.getAudioTracks()[0];
-    if (track) {
+    if (!ourStream) {
+      return;
+    }
+    const track = ourStream.getAudioTracks()[0];
+    if (track && track.readyState === "live") {
       track.enabled = !track.enabled;
+    } else {
+      try {
+        const audioReq: MediaTrackConstraints = this.state.selectedAudioId
+          ? {
+              ...AUDIO_CONSTRAINTS,
+              deviceId: { ideal: this.state.selectedAudioId },
+            }
+          : AUDIO_CONSTRAINTS;
+        const micStream = await navigator.mediaDevices.getUserMedia({
+          audio: audioReq,
+          video: false,
+        });
+        const newTrack = micStream.getAudioTracks()[0];
+        if (newTrack) {
+          if (track) {
+            track.stop();
+            ourStream.removeTrack(track);
+          }
+          ourStream.addTrack(newTrack);
+          await this.replaceTrackOnAllPeers("audio", newTrack);
+          const selfId = getOrCreateClientId();
+          this.untrackAudioForSpeaking(selfId);
+          this.trackAudioForSpeaking(selfId, ourStream);
+          void this.refreshDevices();
+        }
+      } catch (e) {
+        console.warn("[VideoChat] unable to enable microphone:", e);
+      }
     }
     this.emitUserMute();
     this.forceUpdate();
@@ -716,7 +792,7 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
       ourStream.addTrack(newTrack);
       await this.replaceTrackOnAllPeers("video", newTrack);
       const selfId = getOrCreateClientId();
-      this.attachStreamToElement(selfId, ourStream);
+      this.attachVideoToElement(selfId, ourStream);
     } catch (e) {
       console.warn("[VideoChat] switchVideoDevice failed:", e);
     }
@@ -728,7 +804,7 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
     }
     this.setState({ selectedOutputId: deviceId });
     const selfId = getOrCreateClientId();
-    for (const [id, el] of Object.entries(window.watchparty.videoRefs)) {
+    for (const [id, el] of this.audioRefs.entries()) {
       if (id !== selfId && el && typeof (el as any).setSinkId === "function") {
         void (el as any).setSinkId(deviceId).catch(() => {});
       }
@@ -805,7 +881,7 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
         continue;
       }
       if (id === selfId) {
-        this.attachStreamToElement(selfId, ourStream);
+        this.attachVideoToElement(selfId, ourStream);
         continue;
       }
       if (!this.peers.has(id)) {
@@ -1160,38 +1236,59 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
                       {formatTimestamp(tsMap[p.id] || 0)}{" "}
                     </div>
                   </div>
-                  {ourStream && p.isVideoChat && (
+                  {ourStream && p.isVideoChat && !isSelf && (
+                    <audio
+                      ref={(el) => {
+                        if (el) {
+                          this.audioRefs.set(p.id, el);
+                          const stream = this.remoteAudioStreams.get(p.id);
+                          if (stream) {
+                            if (el.srcObject !== stream) {
+                              el.srcObject = stream;
+                            }
+                            if (el.paused) {
+                              void el.play().catch(() => {});
+                            }
+                          }
+                          this.applyPeerAudioSettings(p.id, el);
+                        } else {
+                          this.audioRefs.delete(p.id);
+                        }
+                      }}
+                      autoPlay
+                      playsInline
+                      muted={peerMuted}
+                      data-id={p.id}
+                    />
+                  )}
+                  {showVideo && (
                     <video
                       ref={(el) => {
                         if (el) {
                           videoRefs[p.id] = el;
                           const stream = isSelf
                             ? ourStream
-                            : this.remoteStreams.get(p.id);
-                          if (stream && el.srcObject !== stream) {
-                            el.srcObject = stream;
-                            void el.play().catch(() => {});
+                            : this.remoteVideoStreams.get(p.id);
+                          if (stream) {
+                            if (el.srcObject !== stream) {
+                              el.srcObject = stream;
+                            }
+                            if (el.paused) {
+                              void el.play().catch(() => {});
+                            }
                           }
-                          this.applyPeerAudioSettings(p.id, el);
                         } else {
                           delete videoRefs[p.id];
                         }
                       }}
                       style={{
                         ...videoChatContentStyle,
-                        // Mirror self video like Zoom; keep hidden video mounted so voice-only audio still plays
+                        // Mirror self video like Zoom
                         transform: `scaleX(${isSelf ? "-1" : "1"})`,
-                        ...(showVideo
-                          ? {}
-                          : {
-                              position: "absolute",
-                              opacity: 0,
-                              pointerEvents: "none",
-                            }),
                       }}
                       autoPlay
                       playsInline
-                      muted={isSelf || peerMuted}
+                      muted
                       data-id={p.id}
                     />
                   )}
