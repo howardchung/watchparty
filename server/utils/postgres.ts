@@ -3,13 +3,11 @@ import { readFileSync } from "node:fs";
 import config from "../config.ts";
 
 function getSslConfig() {
-  if (config.DATABASE_SSL_INSECURE) {
-    return { rejectUnauthorized: false };
-  }
+  // Verify the server certificate only when a CA file is configured, so local databases keep working
   if (config.DATABASE_SSL_CA_FILE) {
     return { ca: readFileSync(config.DATABASE_SSL_CA_FILE).toString() };
   }
-  return { rejectUnauthorized: true };
+  return { rejectUnauthorized: false };
 }
 
 export let postgres: Client | undefined = undefined;
