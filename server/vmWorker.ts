@@ -1,6 +1,7 @@
 import config from "./config.ts";
 import { getBgVMManagers } from "./vm/utils.ts";
 import type { VMManager } from "./vm/base.ts";
+import { HetznerBinPack } from "./vm/binpack.ts";
 import express from "express";
 
 const QUEUE_HEARTBEAT_TTL_MS = 10_000;
@@ -175,11 +176,16 @@ app.get("/stats", async (_req, res) => {
       vmManagerStats[key] = {
         availableVBrowsers,
         stagingVBrowsers,
+        availableCount: await vmManager.getAvailableCount(),
+        stagingCount: await vmManager.getStagingCount(),
         bufferSize: vmManager.getTargetBuffer(),
         arrivalRatePerMin: Number(vmManager.getArrivalRatePerMin().toFixed(2)),
         avgBootTimeMs: vmManager.getAvgBootTimeMs(),
         queuedCount: vmManager.getQueuedCount(),
         size,
+        ...(vmManager instanceof HetznerBinPack
+          ? { cluster: vmManager.getClusterStats() }
+          : {}),
       };
     }
   }
