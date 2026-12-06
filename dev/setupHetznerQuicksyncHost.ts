@@ -39,42 +39,48 @@ export interface AuctionProduct {
 
 /**
  * Returns true if the CPU string corresponds to an Intel CPU with an
- * integrated GPU supporting Intel Quick Sync Video (excludes F/KF/X/XE SKUs
+ * integrated GPU supporting Intel Quick Sync Video, restricted to 8th-gen
+ * i7-8700 and newer (excludes older 4-core i7-6700/7700, F/KF/X/XE SKUs,
  * and non-G Xeons without iGPUs).
  */
 export function isQuickSyncCpu(cpu: string): boolean {
   if (!/intel/i.test(cpu)) {
     return false;
   }
-  // Intel Core i3/i5/i7/i9 (4th gen+ through 14th gen), excluding no-iGPU F/KF/X/XE suffixes
-  const coreMatch = cpu.match(/\bCore\s+i[3579]-(\d{4,5})([A-Za-z]*)\b/i);
+  // Intel Core Ultra 5/7/9 (Arrow Lake / Meteor Lake, e.g. Core Ultra 7 265), excluding F SKUs
+  const ultraMatch = cpu.match(/\bCore\s+Ultra\s+[579]\s+(\d{3})([A-Za-z]*)\b/i);
+  if (ultraMatch) {
+    const suffix = (ultraMatch[2] || "").toUpperCase();
+    return !suffix.includes("F");
+  }
+  // Intel Core i5/i7/i9 8700 and newer (excluding no-iGPU F/KF/X/XE suffixes)
+  const coreMatch = cpu.match(/\bCore\s+i[579]-(\d{4,5})([A-Za-z]*)\b/i);
   if (coreMatch) {
     const modelNum = Number(coreMatch[1]);
     const suffix = (coreMatch[2] || "").toUpperCase();
-    if (modelNum < 6000) {
-      return false; // Prefer Skylake (6th gen) or newer for solid H.264/HEVC VA-API
+    if (modelNum < 8700) {
+      return false;
     }
     if (suffix.includes("F") || suffix.includes("X")) {
       return false;
     }
     return true;
   }
-  // Intel Xeon E-21xxG / E-22xxG / E-23xxG (G suffix = integrated GPU)
+  // Intel Xeon E-21xxG / E-22xxG / E-23xxG (8th-gen+ Coffee Lake/Rocket Lake with iGPU)
   if (/\bXeon\s+E-2\d{3}G\b/i.test(cpu)) {
-    return true;
-  }
-  // Intel Xeon E3-12x5 v5/v6 (models ending in 5 have integrated GPU)
-  if (/\bXeon\s+E3-12\d5\s+v[56]\b/i.test(cpu)) {
     return true;
   }
   return false;
 }
 
 /**
- * Gen 12+ (Alder Lake / Raptor Lake) i5-12500/13500+ with UHD 770 have dual
- * VDBOX media engines (~2x Quick Sync encode throughput).
+ * Gen 12+ (Alder Lake / Raptor Lake) i5-12500/13500+ with UHD 770 and
+ * Core Ultra (Arrow Lake) have dual VDBOX media engines (~2x Quick Sync throughput).
  */
 export function isDualVdboxCpu(cpu: string): boolean {
+  if (/\bCore\s+Ultra\s+[579]\s+\d{3}/i.test(cpu)) {
+    return true;
+  }
   const coreMatch = cpu.match(/\bCore\s+i[579]-(\d{5})([A-Za-z]*)\b/i);
   if (!coreMatch) {
     return false;
