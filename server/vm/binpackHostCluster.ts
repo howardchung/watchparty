@@ -326,7 +326,7 @@ export class HetznerHostProvider implements HostProvider {
 
   updateSnapshot = async (region: PoolRegion) => {
     const agentSource = fs.readFileSync(
-      import.meta.dirname + "/../../dev/vbrowser-host-agent.mjs",
+      import.meta.dirname + "/../../dev/vbrowser-host-agent.py",
       "utf8",
     );
     const userData = fs
