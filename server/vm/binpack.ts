@@ -1,26 +1,23 @@
-import config from "../config.ts";
 import { VMManager, type AssignedVM, type VM } from "./base.ts";
 import { imageName, type PoolConfig } from "./utils.ts";
 import {
   BinPackHostCluster,
-  getContainerSpec,
   getOrCreateBinPackCluster,
   parseStaticHostList,
 } from "./binpackHostCluster.ts";
 
 /**
- * 2-tier bin-packing VMManager.
+ * Bin-packing VMManager for static host servers (e.g. Hetzner Dedicated /
+ * Server Auction boxes running vbrowser-host-agent.py).
  *
- * Supports two modes via VM_MANAGER_CONFIG (no extra DB table required):
- * - Static hosts (`BinPack`): e.g. `BinPack:standard:EU:0:32:1.2.3.4;5.6.7.8`
- *   for Hetzner Server Auction / dedicated hosts running vbrowser-host-agent.py.
- * - Dynamic Hetzner Cloud burst (`HetznerBinPack`): optionally combines static
- *   hosts from `hostname` with autoscaled Hetzner Cloud host VMs.
+ * Configure in VM_MANAGER_CONFIG before your existing cloud VM pools so
+ * static hosts absorb baseline demand and cloud pools absorb overflow:
+ *   BinPack:standard:EU:0:32:1.2.3.4;5.6.7.8,Hetzner:standard:EU:0:100
  */
 export class BinPackVMManager extends VMManager {
-  id: string;
-  size = config.HETZNER_HOST_SERVER_TYPE || "cpx51";
-  largeSize = config.HETZNER_HOST_SERVER_TYPE || "cpx51";
+  id = "BinPack";
+  size = "";
+  largeSize = "";
   minRetries = 0;
   reuseVMs = false;
   imageId = imageName;
@@ -29,10 +26,7 @@ export class BinPackVMManager extends VMManager {
 
   constructor(poolConfig: PoolConfig) {
     super(poolConfig);
-    const providerName =
-      poolConfig.provider === "HetznerBinPack" ? "HetznerBinPack" : "BinPack";
-    this.id = providerName;
-    this.cluster = getOrCreateBinPackCluster(providerName, poolConfig.region);
+    this.cluster = getOrCreateBinPackCluster(poolConfig.region);
     this.cluster.registerStaticHosts(parseStaticHostList(poolConfig.hostname));
   }
 
@@ -41,19 +35,7 @@ export class BinPackVMManager extends VMManager {
   };
 
   public override getTargetBuffer = () => {
-    if (this.getLimitSize() <= 0) {
-      return 0;
-    }
-    const spec = getContainerSpec(this.isLarge);
-    const spareCpus = Number(config.BINPACK_SPARE_CPUS) || 4;
-    const spareMemMb = Number(config.BINPACK_SPARE_MEM_MB) || 4096;
-    return Math.max(
-      1,
-      Math.min(
-        Math.floor(spareCpus / spec.cpus),
-        Math.floor(spareMemMb / spec.memMb),
-      ),
-    );
+    return 0;
   };
 
   public override getAvailableCount = async (): Promise<number> => {
@@ -67,7 +49,7 @@ export class BinPackVMManager extends VMManager {
   };
 
   public override getStagingCount = async (): Promise<number> => {
-    return this.cluster.getStagingSlotsFor(this.isLarge);
+    return 0;
   };
 
   public override getAvailableVBrowsers = async (): Promise<string[]> => {
@@ -103,18 +85,12 @@ export class BinPackVMManager extends VMManager {
   };
 
   public override runBackgroundJobs = async () => {
-    this.cluster.registerPool({
-      poolName: this.getPoolName(),
-      isLarge: this.isLarge,
-      minSize: this.getMinSize(),
-      limitSize: this.getLimitSize(),
-      getQueuedCount: () => this.getQueuedCount(),
-    });
+    this.cluster.registerPool(this.getPoolName());
     this.cluster.start();
   };
 
   protected startVM = async (_name: string): Promise<string> => {
-    throw new Error(`${this.id} allocates containers on demand via assignVM`);
+    throw new Error("BinPack allocates containers on demand via assignVM");
   };
 
   protected rebootVM = async (_id: string): Promise<void> => {};
@@ -126,7 +102,7 @@ export class BinPackVMManager extends VMManager {
   };
 
   public getVM = async (_id: string): Promise<VM> => {
-    throw new Error(`${this.id} manages containers via BinPackHostCluster`);
+    throw new Error("BinPack manages containers via BinPackHostCluster");
   };
 
   protected listVMs = async (_filter: string): Promise<VM[]> => {
@@ -140,9 +116,6 @@ export class BinPackVMManager extends VMManager {
   protected mapServerObject = (server: any): VM => server;
 
   public updateSnapshot = async (): Promise<string> => {
-    if (!this.cluster.provider) {
-      throw new Error(`${this.id} has no cloud host provider configured`);
-    }
-    return this.cluster.provider.updateSnapshot(this.region);
+    return "";
   };
 }

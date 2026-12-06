@@ -45,12 +45,6 @@ function createVMManager(poolConfig: PoolConfig): VMManager {
     poolConfig.hostname
   ) {
     vmManager = new BinPackVMManager(poolConfig);
-  } else if (
-    config.HETZNER_TOKEN &&
-    config.HETZNER_HOST_IMAGE &&
-    poolConfig.provider === "HetznerBinPack"
-  ) {
-    vmManager = new BinPackVMManager(poolConfig);
   } else if (poolConfig.provider === "Docker") {
     vmManager = new Docker(poolConfig);
   }
