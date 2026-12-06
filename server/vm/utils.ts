@@ -4,6 +4,7 @@ import { Scaleway } from "./scaleway.ts";
 import { Hetzner } from "./hetzner.ts";
 import { DigitalOcean } from "./digitalocean.ts";
 import { Docker } from "./docker.ts";
+import { HetznerBinPack } from "./binpack.ts";
 
 // Chromium on ARM: ghcr.io/howardchung/vbrowser/arm-chromium
 export const imageName = "howardc93/vbrowser";
@@ -39,6 +40,12 @@ function createVMManager(poolConfig: PoolConfig): VMManager {
     poolConfig.provider === "DO"
   ) {
     vmManager = new DigitalOcean(poolConfig);
+  } else if (
+    config.HETZNER_TOKEN &&
+    config.HETZNER_HOST_IMAGE &&
+    poolConfig.provider === "HetznerBinPack"
+  ) {
+    vmManager = new HetznerBinPack(poolConfig);
   } else if (poolConfig.provider === "Docker") {
     vmManager = new Docker(poolConfig);
   }
