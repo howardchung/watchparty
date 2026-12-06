@@ -25,7 +25,6 @@ VAAPI_DRIVER = os.environ.get("BINPACK_VAAPI_DRIVER", "iHD")
 DRI_RENDER_NODE = "/dev/dri/renderD128"
 BASE_HTTP_PORT = 5000
 BASE_UDP_PORT = 59000
-UDP_PORTS_PER_SLOT = 100
 
 CONTAINER_LABEL = "vbrowser_binpack=1"
 VALID_ID_RE = re.compile(r"^[a-zA-Z0-9_.-]+$")
@@ -129,8 +128,7 @@ def create_container(opts: dict) -> dict:
             raise HttpError(503, "no free container slots on host")
 
         port = BASE_HTTP_PORT + index
-        udp_start = BASE_UDP_PORT + index * UDP_PORTS_PER_SLOT
-        udp_end = udp_start + UDP_PORTS_PER_SLOT - 1
+        udp_port = BASE_UDP_PORT + index
         password = str(uuid.uuid4())
         short_id = password[:8]
         name = f"vbrowser-{index}-{short_id}"
@@ -149,7 +147,7 @@ def create_container(opts: dict) -> dict:
             "-p",
             f"{port}:{port}",
             "-p",
-            f"{udp_start}-{udp_end}:{udp_start}-{udp_end}/udp",
+            f"{udp_port}:{udp_port}/udp",
             "-l",
             CONTAINER_LABEL,
             "-l",
@@ -171,7 +169,7 @@ def create_container(opts: dict) -> dict:
             "-e",
             f"NEKO_BIND=:{port}",
             "-e",
-            f"NEKO_EPR=:{udp_start}-{udp_end}",
+            f"NEKO_UDPMUX={udp_port}",
             "-e",
             "NEKO_H264=1",
         ]

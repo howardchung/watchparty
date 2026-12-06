@@ -201,7 +201,7 @@ systemctl enable --now vbrowser-host-agent.service
 if command -v ufw >/dev/null 2>&1 && ufw status | grep -q "Status: active"; then
   ${ufwCmd}
   ufw allow 5000:5063/tcp
-  ufw allow 59000:65399/udp
+  ufw allow 59000:59063/udp
 fi
       `.trim(),
     );
