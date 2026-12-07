@@ -10,7 +10,9 @@ import {
   Switch,
   Loader,
   Text,
-  Divider,
+  Stack,
+  Group,
+  Tooltip,
 } from "@mantine/core";
 import { getCurrentSettings, updateSettings } from "./LocalSettings";
 import { serverPath } from "../../utils/utils";
@@ -19,10 +21,14 @@ import { Socket } from "socket.io-client";
 import { HexColorPicker, HexColorInput } from "react-colorful";
 import { MetadataContext } from "../../MetadataContext";
 import {
+  IconBell,
   IconCheck,
+  IconCrown,
   IconDeviceFloppy,
   IconHelpCircle,
-  IconPaintFilled,
+  IconInfoCircle,
+  IconLock,
+  IconSettings,
   IconTrash,
   IconX,
 } from "@tabler/icons-react";
@@ -81,7 +87,7 @@ export const SettingsModal = ({
   setMediaPath,
 }: SettingsModalProps) => {
   const { user, isSubscriber } = useContext(MetadataContext);
-  const [updateTS, setUpdateTS] = useState(0);
+  const [, setUpdateTS] = useState(0);
   const [permModalOpen, setPermModalOpen] = useState(false);
   const [validVanity, setValidVanity] = useState(true);
   const [validVanityLoading, setValidVanityLoading] = useState(false);
@@ -102,7 +108,7 @@ export const SettingsModal = ({
         ...data,
       });
     },
-    [socket, user],
+    [socket],
   );
   const setRoomOwner = useCallback(
     async (data: any) => {
@@ -110,7 +116,7 @@ export const SettingsModal = ({
         ...data,
       });
     },
-    [socket, user],
+    [socket],
   );
   const checkValidVanity = useCallback(
     async (input: string) => {
@@ -136,9 +142,14 @@ export const SettingsModal = ({
     },
     [setValidVanity, roomLink],
   );
+
   const disableLocking =
     !Boolean(user) || Boolean(roomLock && roomLock !== user?.uid);
   const disableOwning = !Boolean(user) || Boolean(owner && owner !== user?.uid);
+  const isOwner = Boolean(owner && owner === user?.uid);
+  const activeTitleColor =
+    roomTitleColorInput || roomTitleColor || defaultRoomTitleColor;
+
   return (
     <>
       {permModalOpen && (
@@ -150,338 +161,366 @@ export const SettingsModal = ({
         opened={modalOpen}
         onClose={() => setModalOpen(false)}
         centered
-        title={"Settings"}
+        size="lg"
+        radius="md"
+        title={
+          <Group gap="xs">
+            <IconSettings size={18} />
+            <Text fw={700} size="md">
+              Settings
+            </Text>
+          </Group>
+        }
       >
-        <div>
-          <div className={styles.sectionHeader}>Room Settings</div>
-          <SettingRow
-            toggle
-            name={`Lock Room`}
-            description="Only the person who locked the room can control the video."
-            checked={Boolean(roomLock)}
-            disabled={disableLocking && disableOwning}
-            onChange={(e) => setRoomLock(Boolean(e.currentTarget.checked))}
-            label={!user ? "requires login" : ""}
-          />
-          <SettingRow
-            toggle
-            name={`Make Room Permanent`}
-            description={
-              "Prevent this room from expiring. This also unlocks additional room features."
-            }
-            helpIcon={
-              <IconHelpCircle
-                onClick={() => setPermModalOpen(true)}
-                style={{ cursor: "pointer" }}
+        <Stack gap="md">
+          {/* Room Settings */}
+          <div>
+            <div className={styles.sectionTitle}>
+              <IconLock size={13} />
+              <span>Room Settings</span>
+            </div>
+            <div className={styles.sectionCard}>
+              <ToggleSettingRow
+                name="Lock Room"
+                description="Only the person who locked the room can control the video."
+                checked={Boolean(roomLock)}
+                disabled={disableLocking && disableOwning}
+                onChange={(e) => setRoomLock(Boolean(e.currentTarget.checked))}
+                badge={!user ? "Requires login" : undefined}
               />
-            }
-            checked={Boolean(owner)}
-            disabled={disableOwning}
-            onChange={(e) => setRoomOwner({ undo: !e.currentTarget.checked })}
-            label={!user ? "requires login" : ""}
-          />
-
-          <Divider my="lg" />
-          <div className={styles.sectionHeader}>Local Settings</div>
-          <SettingRow
-            toggle
-            updateTS={updateTS}
-            name="Disable chat notification sound"
-            description="Don't play a sound when a chat message is sent while you're on another tab"
-            checked={Boolean(getCurrentSettings().disableChatSound)}
-            disabled={false}
-            onChange={(e) => {
-              updateSettings(
-                JSON.stringify({
-                  ...getCurrentSettings(),
-                  disableChatSound: e.currentTarget.checked,
-                }),
-              );
-              setUpdateTS(Date.now());
-            }}
-          />
-        </div>
-
-        <Divider my="lg" />
-        {<div className={styles.sectionHeader}>Permanent Room Settings</div>}
-        {!owner && (
-          <Alert color="yellow">
-            The room must be permanent to modify these settings.
-          </Alert>
-        )}
-        {owner && owner !== user?.uid && (
-          <Alert color="yellow">
-            Only the room owner can change permanent room settings.
-          </Alert>
-        )}
-        {owner && owner === user?.uid && (
-          <SettingRow
-            toggle={false}
-            content={
-              <TextInput
-                label={`Set Room Password`}
-                description="Users must know this password in order to join the room."
-                value={password ?? ""}
-                placeholder="Password"
-                onChange={(e) => {
-                  setAdminSettingsChanged(true);
-                  setPassword(e.target.value);
-                }}
-              />
-            }
-            disabled={false}
-          />
-        )}
-        {owner && owner === user?.uid && (
-          <SettingRow
-            content={
-              <TextInput
-                label={`Set Room Media Source`}
-                description="Set a media source URL to replace the default examples"
-                placeholder="YouTube playlist or link to text list of URLs"
-                value={mediaPath ?? ""}
-                onChange={(e) => {
-                  setAdminSettingsChanged(true);
-                  setMediaPath(e.target.value);
-                }}
-              />
-            }
-            disabled={false}
-          />
-        )}
-        {owner && owner === user?.uid && (
-          <SettingRow
-            toggle
-            name={`Disable Chat`}
-            description="Prevent users from sending messages in chat."
-            checked={Boolean(isChatDisabled)}
-            disabled={false}
-            onChange={(e) => {
-              setAdminSettingsChanged(true);
-              setIsChatDisabled(Boolean(e.currentTarget.checked));
-            }}
-          />
-        )}
-        {owner && owner === user?.uid && (
-          <SettingRow
-            disabled={false}
-            content={
-              <div style={{ display: "flex", gap: "14px" }}>
-                <ActionIcon color="red" size="lg" onClick={() => clearChat()}>
-                  <IconTrash />
-                </ActionIcon>
-                <div>
-                  <Text>Clear Chat</Text>
-                  <Text size="xs" c="grey">
-                    Delete all existing chat messages
-                  </Text>
-                </div>
-              </div>
-            }
-          />
-        )}
-        {owner && owner === user?.uid && (
-          <SettingRow
-            toggle={false}
-            // name={`Set Custom Room URL`}
-            // description="Set a custom URL for this room. Inappropriate names may be revoked."
-            checked={Boolean(roomLock)}
-            disabled={!isSubscriber}
-            subOnly={true}
-            content={
-              <TextInput
-                label={`Set Custom Room URL`}
-                description="Set a custom URL for this room. Inappropriate names may be revoked."
-                value={vanity ?? ""}
-                disabled={!isSubscriber}
-                onChange={(e: any) => {
-                  setAdminSettingsChanged(true);
-                  checkValidVanity(e.target.value);
-                  setVanity(e.target.value);
-                }}
-                leftSection={`/r/`}
-                rightSection={
-                  <>
-                    {validVanityLoading && <Loader />}
-                    {validVanity ? (
-                      <IconCheck color="green" />
-                    ) : (
-                      <IconX color="red" />
-                    )}
-                  </>
+              <ToggleSettingRow
+                withDivider
+                name="Make Room Permanent"
+                description="Prevent this room from expiring and unlock additional room features."
+                helpIcon={
+                  <Tooltip label="Learn about permanent rooms">
+                    <ActionIcon
+                      size="xs"
+                      variant="subtle"
+                      color="gray"
+                      onClick={() => setPermModalOpen(true)}
+                    >
+                      <IconHelpCircle size={15} />
+                    </ActionIcon>
+                  </Tooltip>
                 }
-              ></TextInput>
-            }
-          />
-        )}
-        {owner && owner === user?.uid && (
-          <SettingRow
-            toggle={false}
-            disabled={!isSubscriber}
-            subOnly={true}
-            content={
-              <div
-                style={{ display: "flex", flexDirection: "column", gap: "4px" }}
+                checked={Boolean(owner)}
+                disabled={disableOwning}
+                onChange={(e) =>
+                  setRoomOwner({ undo: !e.currentTarget.checked })
+                }
+                badge={!user ? "Requires login" : undefined}
+              />
+            </div>
+          </div>
+
+          {/* Local Settings */}
+          <div>
+            <div className={styles.sectionTitle}>
+              <IconBell size={13} />
+              <span>Local Settings</span>
+            </div>
+            <div className={styles.sectionCard}>
+              <ToggleSettingRow
+                name="Disable chat notification sound"
+                description="Don't play a sound when a chat message is sent while you're on another tab."
+                checked={Boolean(getCurrentSettings().disableChatSound)}
+                disabled={false}
+                onChange={(e) => {
+                  updateSettings(
+                    JSON.stringify({
+                      ...getCurrentSettings(),
+                      disableChatSound: e.currentTarget.checked,
+                    }),
+                  );
+                  setUpdateTS(Date.now());
+                }}
+              />
+            </div>
+          </div>
+
+          {/* Permanent Room Settings */}
+          <div>
+            <div className={styles.sectionTitle}>
+              <IconCrown size={13} />
+              <span>Permanent Room Settings</span>
+            </div>
+            {!owner && (
+              <Alert
+                color="yellow"
+                variant="light"
+                radius="md"
+                icon={<IconInfoCircle size={16} />}
               >
-                <TextInput
-                  label={`Set Room Title, Description & Color`}
-                  description="Set the room title, description and title color to be displayed in the top bar."
-                  value={roomTitleInput ?? roomTitle ?? ""}
-                  disabled={!isSubscriber}
-                  maxLength={roomTitleMaxCharLength}
+                Make this room permanent above to unlock password protection,
+                chat moderation, and custom room branding.
+              </Alert>
+            )}
+            {owner && !isOwner && (
+              <Alert
+                color="yellow"
+                variant="light"
+                radius="md"
+                icon={<IconInfoCircle size={16} />}
+              >
+                Only the room owner can change permanent room settings.
+              </Alert>
+            )}
+            {isOwner && (
+              <div className={styles.sectionCard}>
+                <div className={styles.inputBlock}>
+                  <TextInput
+                    label="Room Password"
+                    description="Users must know this password in order to join the room."
+                    value={password ?? ""}
+                    placeholder="Optional password"
+                    onChange={(e) => {
+                      setAdminSettingsChanged(true);
+                      setPassword(e.target.value);
+                    }}
+                  />
+                </div>
+
+                <div className={`${styles.inputBlock} ${styles.rowDivider}`}>
+                  <TextInput
+                    label="Room Media Source"
+                    description="Set a media source URL to replace the default examples."
+                    placeholder="YouTube playlist or link to text list of URLs"
+                    value={mediaPath ?? ""}
+                    onChange={(e) => {
+                      setAdminSettingsChanged(true);
+                      setMediaPath(e.target.value);
+                    }}
+                  />
+                </div>
+
+                <ToggleSettingRow
+                  withDivider
+                  name="Disable Chat"
+                  description="Prevent users from sending messages in chat."
+                  checked={Boolean(isChatDisabled)}
+                  disabled={false}
                   onChange={(e) => {
                     setAdminSettingsChanged(true);
-                    setRoomTitleInput(e.target.value);
+                    setIsChatDisabled(Boolean(e.currentTarget.checked));
                   }}
-                  placeholder={`Title (max. ${roomTitleMaxCharLength} characters)`}
-                  rightSection={
-                    <Popover>
-                      <Popover.Dropdown>
-                        <React.Fragment>
-                          <h5>Edit Title Color</h5>
-                          <HexColorPicker
-                            color={
-                              roomTitleColorInput ||
-                              roomTitleColor ||
-                              defaultRoomTitleColor
-                            }
-                            onChange={(e) => {
-                              setAdminSettingsChanged(true);
-                              setRoomTitleColorInput(e);
-                            }}
-                          />
-                          <HexColorInput
-                            placeholder="enter hex color"
-                            style={{ marginTop: 8 }}
-                            color={
-                              roomTitleColorInput ||
-                              roomTitleColor ||
-                              defaultRoomTitleColor
-                            }
-                            onChange={(e) => {
-                              setAdminSettingsChanged(true);
-                              setRoomTitleColorInput(e);
-                            }}
-                            prefixed
-                          />
-                        </React.Fragment>
-                      </Popover.Dropdown>
-                      <Popover.Target>
-                        <ActionIcon
-                          color={roomTitleColorInput}
-                          disabled={!isSubscriber}
-                        >
-                          <IconPaintFilled size={16} />
-                        </ActionIcon>
-                      </Popover.Target>
-                    </Popover>
-                  }
-                ></TextInput>
-                <TextInput
-                  value={roomDescriptionInput ?? roomDescription ?? ""}
-                  disabled={!isSubscriber}
-                  maxLength={roomDescriptionMaxCharLength}
-                  onChange={(e: any) => {
-                    setAdminSettingsChanged(true);
-                    setRoomDescriptionInput(e.target.value);
-                  }}
-                  placeholder={`Description (max. ${roomDescriptionMaxCharLength} characters)`}
                 />
+
+                <div className={`${styles.row} ${styles.rowDivider}`}>
+                  <div className={styles.rowInfo}>
+                    <Text size="sm" fw={500}>
+                      Clear Chat
+                    </Text>
+                    <Text size="xs" c="dimmed">
+                      Delete all existing chat messages in this room.
+                    </Text>
+                  </div>
+                  <Button
+                    color="red"
+                    variant="light"
+                    size="xs"
+                    leftSection={<IconTrash size={14} />}
+                    onClick={() => clearChat()}
+                  >
+                    Clear
+                  </Button>
+                </div>
+
+                <div className={`${styles.inputBlock} ${styles.rowDivider}`}>
+                  <div className={styles.inputHeader}>
+                    <Text size="sm" fw={500}>
+                      Custom Room URL
+                    </Text>
+                    <Badge size="xs" color="orange" variant="light">
+                      Subscriber only
+                    </Badge>
+                  </div>
+                  <Text size="xs" c="dimmed" mb={6}>
+                    Set a custom URL for this room. Inappropriate names may be
+                    revoked.
+                  </Text>
+                  <TextInput
+                    value={vanity ?? ""}
+                    disabled={!isSubscriber}
+                    placeholder="my-room"
+                    onChange={(e) => {
+                      setAdminSettingsChanged(true);
+                      checkValidVanity(e.target.value);
+                      setVanity(e.target.value);
+                    }}
+                    leftSection={
+                      <Text size="xs" c="dimmed">
+                        /r/
+                      </Text>
+                    }
+                    rightSection={
+                      validVanityLoading ? (
+                        <Loader size={14} />
+                      ) : vanity ? (
+                        validVanity ? (
+                          <IconCheck size={16} color="var(--mantine-color-green-5)" />
+                        ) : (
+                          <IconX size={16} color="var(--mantine-color-red-5)" />
+                        )
+                      ) : null
+                    }
+                  />
+                </div>
+
+                <div className={`${styles.inputBlock} ${styles.rowDivider}`}>
+                  <div className={styles.inputHeader}>
+                    <Text size="sm" fw={500}>
+                      Room Title, Description &amp; Color
+                    </Text>
+                    <Badge size="xs" color="orange" variant="light">
+                      Subscriber only
+                    </Badge>
+                  </div>
+                  <Text size="xs" c="dimmed" mb={6}>
+                    Displayed in the top bar for everyone in the room.
+                  </Text>
+                  <Stack gap="xs">
+                    <TextInput
+                      value={roomTitleInput ?? roomTitle ?? ""}
+                      disabled={!isSubscriber}
+                      maxLength={roomTitleMaxCharLength}
+                      onChange={(e) => {
+                        setAdminSettingsChanged(true);
+                        setRoomTitleInput(e.target.value);
+                      }}
+                      placeholder={`Title (max. ${roomTitleMaxCharLength} characters)`}
+                      styles={{
+                        input: { color: activeTitleColor },
+                      }}
+                      rightSection={
+                        <Popover position="bottom-end" withArrow shadow="md">
+                          <Popover.Target>
+                            <Tooltip label="Edit title color">
+                              <ActionIcon
+                                variant="subtle"
+                                disabled={!isSubscriber}
+                                aria-label="Edit title color"
+                              >
+                                <span
+                                  className={styles.colorSwatch}
+                                  style={{ backgroundColor: activeTitleColor }}
+                                />
+                              </ActionIcon>
+                            </Tooltip>
+                          </Popover.Target>
+                          <Popover.Dropdown>
+                            <Text size="xs" fw={600} mb={6}>
+                              Title Color
+                            </Text>
+                            <HexColorPicker
+                              color={activeTitleColor}
+                              onChange={(e) => {
+                                setAdminSettingsChanged(true);
+                                setRoomTitleColorInput(e);
+                              }}
+                            />
+                            <HexColorInput
+                              className={styles.hexInput}
+                              placeholder="#FFFFFF"
+                              color={activeTitleColor}
+                              onChange={(e) => {
+                                setAdminSettingsChanged(true);
+                                setRoomTitleColorInput(e);
+                              }}
+                              prefixed
+                            />
+                          </Popover.Dropdown>
+                        </Popover>
+                      }
+                    />
+                    <TextInput
+                      value={roomDescriptionInput ?? roomDescription ?? ""}
+                      disabled={!isSubscriber}
+                      maxLength={roomDescriptionMaxCharLength}
+                      onChange={(e) => {
+                        setAdminSettingsChanged(true);
+                        setRoomDescriptionInput(e.target.value);
+                      }}
+                      placeholder={`Description (max. ${roomDescriptionMaxCharLength} characters)`}
+                    />
+                  </Stack>
+                </div>
+
+                <div className={styles.footer}>
+                  <Text size="xs" c="dimmed">
+                    {adminSettingsChanged
+                      ? "You have unsaved changes."
+                      : "All changes saved."}
+                  </Text>
+                  <Button
+                    disabled={!validVanity || !adminSettingsChanged}
+                    onClick={() => {
+                      setRoomState({
+                        vanity: vanity,
+                        password: password,
+                        isChatDisabled: isChatDisabled,
+                        roomTitle: roomTitleInput ?? roomTitle,
+                        roomDescription:
+                          roomDescriptionInput ?? roomDescription,
+                        roomTitleColor: activeTitleColor,
+                        mediaPath: mediaPath,
+                      });
+                      setAdminSettingsChanged(false);
+                    }}
+                    leftSection={<IconDeviceFloppy size={16} />}
+                  >
+                    Save Settings
+                  </Button>
+                </div>
               </div>
-            }
-          />
-        )}
-        {owner && owner === user?.uid && (
-          <Button
-            style={{ marginTop: "8px" }}
-            disabled={!validVanity || !adminSettingsChanged}
-            onClick={() => {
-              setRoomState({
-                vanity: vanity,
-                password: password,
-                isChatDisabled: isChatDisabled,
-                roomTitle: roomTitleInput ?? roomTitle,
-                roomDescription: roomDescriptionInput ?? roomDescription,
-                roomTitleColor:
-                  roomTitleColorInput ||
-                  roomTitleColor ||
-                  defaultRoomTitleColor,
-                mediaPath: mediaPath,
-              });
-              setAdminSettingsChanged(false);
-            }}
-            leftSection={<IconDeviceFloppy />}
-          >
-            Save Settings
-          </Button>
-        )}
+            )}
+          </div>
+        </Stack>
       </Modal>
     </>
   );
 };
 
-const SettingRow = ({
+const ToggleSettingRow = ({
   name,
   description,
   checked,
   disabled,
   onChange,
-  content,
-  subOnly,
+  badge,
   helpIcon,
-  toggle,
-  label,
+  withDivider,
 }: {
-  name?: string;
+  name: string;
   description?: React.ReactNode;
-  checked?: boolean;
+  checked: boolean;
   disabled: boolean;
-  updateTS?: number;
-  onChange?: React.ChangeEventHandler<HTMLInputElement>;
-  content?: React.ReactNode;
-  subOnly?: boolean;
+  onChange: React.ChangeEventHandler<HTMLInputElement>;
+  badge?: string;
   helpIcon?: React.ReactNode;
-  toggle?: boolean;
-  label?: string;
+  withDivider?: boolean;
 }) => {
   return (
-    <>
-      <div
-        style={{
-          display: "flex",
-          marginTop: "4px",
-          width: "100%",
-          position: "relative",
-        }}
-      >
-        <div style={{ position: "absolute", top: 0, right: 0 }}>
-          {label ? (
-            <Badge size="xs" color="red">
-              {label}
-            </Badge>
-          ) : null}
-          {subOnly ? (
-            <Badge size="xs" color="orange">
-              Subscriber only
-            </Badge>
-          ) : null}
-        </div>
-        <div>
-          {toggle && (
-            <Switch
-              label={name}
-              description={description}
-              checked={checked}
-              disabled={disabled}
-              onChange={onChange}
-            />
-          )}
-          {content}
-        </div>
-        <div style={{ display: "flex", alignItems: "flex-end" }}>
+    <div className={`${styles.row} ${withDivider ? styles.rowDivider : ""}`}>
+      <div className={styles.rowInfo}>
+        <div className={styles.rowHeader}>
+          <Text size="sm" fw={500}>
+            {name}
+          </Text>
           {helpIcon}
+          {badge && (
+            <Badge size="xs" color="red" variant="light">
+              {badge}
+            </Badge>
+          )}
         </div>
+        {description && (
+          <Text size="xs" c="dimmed" mt={2}>
+            {description}
+          </Text>
+        )}
       </div>
-    </>
+      <Switch checked={checked} disabled={disabled} onChange={onChange} />
+    </div>
   );
 };
