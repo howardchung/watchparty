@@ -26,6 +26,13 @@ const defaults = {
   HETZNER_TOKEN: "", // Optional, for Hetzner VMs
   HETZNER_SSH_KEYS: "", // IDs of Hetzner SSH keys to access vbrowsers
   HETZNER_IMAGE: "", // ID of Hetzner snapshot image to use for vbrowser
+  BINPACK_HOST_AGENT_PORT: 4000, // Port for the bin-packing host container agent
+  BINPACK_STD_CPUS: 2, // vCPUs per standard bin-packed vbrowser container
+  BINPACK_STD_MEM_MB: 2048, // Memory (MB) per standard bin-packed vbrowser container
+  BINPACK_LARGE_CPUS: 4, // vCPUs per large bin-packed vbrowser container
+  BINPACK_LARGE_MEM_MB: 8192, // Memory (MB) per large bin-packed vbrowser container
+  BINPACK_RESERVED_CPUS: 1, // Host OS/agent vCPU reserve per host node
+  BINPACK_RESERVED_MEM_MB: 1024, // Host OS/agent RAM (MB) reserve per host node
   VM_MANAGER_CONFIG: "", // Comma-separated list of the pools of VMs to run (provider:size:region:minSize:limitSize:hostname), e.g. Docker:large:US:0:1:localhost,Docker:standard:US:0:1:localhost
   SCW_SECRET_KEY: "", // Optional, for Scaleway VMs
   SCW_ORGANIZATION_ID: "", // Optional, for Scaleway VMs
