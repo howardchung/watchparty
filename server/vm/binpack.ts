@@ -3,7 +3,7 @@ import { postgres as pg } from "../utils/postgres.ts";
 import { redisCount } from "../utils/redis.ts";
 import type { Client } from "pg";
 import { VMManager, type AssignedVM, type VM } from "./base.ts";
-import { imageName, type PoolConfig, type PoolRegion } from "./utils.ts";
+import { imageName, type PoolConfig } from "./utils.ts";
 
 const postgres = !pg ? (null as unknown as Client) : pg;
 
@@ -41,6 +41,11 @@ export interface HostNodeState {
   maxSlots: number;
   quickSync: boolean;
 }
+
+// Shared across standard & large BinPackVMManager instances pointing at the same hosts
+const hostsByIp = new Map<string, HostNodeState>();
+const registeredPools = new Set<string>();
+let backgroundLoopsStarted = false;
 
 export function parseStaticHostList(hostname?: string): string[] {
   if (!hostname) {
@@ -120,453 +125,226 @@ export function selectBestFitHost(
   return candidates[0].host;
 }
 
-class BinPackHostCluster {
-  readonly clusterName: string;
-  readonly region: PoolRegion;
-  private hosts = new Map<string, HostNodeState>();
-  private poolNames = new Set<string>();
-  private started = false;
-
-  constructor(region: PoolRegion) {
-    this.region = region;
-    this.clusterName = `BinPack${region}`;
-  }
-
-  public registerPool = (poolName: string) => {
-    this.poolNames.add(poolName);
-  };
-
-  /**
-   * Register static hosts (e.g. Hetzner Server Auction / dedicated boxes)
-   * configured via the `hostname` field of VM_MANAGER_CONFIG.
-   */
-  public registerStaticHosts = (hostnames: string[]) => {
-    for (const addr of hostnames) {
-      const hostId = `static-${addr}`;
-      if (!this.hosts.has(hostId)) {
-        this.hosts.set(hostId, {
-          hostId,
-          ip: addr,
-          state: "staging",
-          creationTime: Date.now(),
-          totalCpus: 0,
-          totalMemMb: 0,
-          usedCpus: 0,
-          usedMemMb: 0,
-          activeContainers: 0,
-          maxSlots: 64,
-          quickSync: false,
-        });
-      }
-    }
-  };
-
-  private getAgentPort = () => Number(config.BINPACK_HOST_AGENT_PORT) || 4000;
-
-  private fetchAgent = async (
-    ip: string,
-    path: string,
-    init?: RequestInit,
-  ) => {
-    const url = `http://${ip}:${this.getAgentPort()}${path}`;
-    const resp = await fetch(url, {
-      ...init,
-      headers: {
-        "Content-Type": "application/json",
-        "x-admin-key": config.VBROWSER_ADMIN_KEY,
-        ...(init?.headers || {}),
-      },
-      signal: init?.signal ?? AbortSignal.timeout(10_000),
-    });
-    if (!resp.ok) {
-      throw Object.assign(
-        new Error(`Agent ${path} HTTP ${resp.status}: ${await resp.text()}`),
-        { status: resp.status },
-      );
-    }
-    return resp.json();
-  };
-
-  private waitForContainerReady = async (hostAddr: string) => {
-    const deadline = Date.now() + CONTAINER_READY_TIMEOUT_MS;
-    while (Date.now() < deadline) {
-      try {
-        const resp = await fetch(`http://${hostAddr}/health`, {
-          signal: AbortSignal.timeout(1000),
-        });
-        if (resp.ok) {
-          return true;
-        }
-      } catch {
-        // Container still starting Chromium/Neko
-      }
-      await new Promise((resolve) =>
-        setTimeout(resolve, CONTAINER_READY_POLL_MS),
-      );
-    }
-    return false;
-  };
-
-  public getAvailableSlotIdsFor = (isLarge: boolean): string[] => {
-    const spec = getContainerSpec(isLarge);
-    const slotIds: string[] = [];
-    for (const host of this.hosts.values()) {
-      if (host.state !== "ready") {
-        continue;
-      }
-      const cap = getAllocatableCapacity(host);
-      const fit = Math.max(
-        0,
-        Math.min(
-          Math.floor(cap.freeCpus / spec.cpus),
-          Math.floor(cap.freeMemMb / spec.memMb),
-          cap.freeSlots,
-        ),
-      );
-      for (let i = 0; i < fit; i++) {
-        slotIds.push(`${host.ip}:slot-${i}`);
-      }
-    }
-    return slotIds;
-  };
-
-  public getAvailableSlotsFor = (isLarge: boolean): number => {
-    return this.getAvailableSlotIdsFor(isLarge).length;
-  };
-
-  public getClusterStats = () => {
-    let totalCpus = 0;
-    let freeCpus = 0;
-    let totalMemMb = 0;
-    let freeMemMb = 0;
-    let activeContainers = 0;
-    const hosts = Array.from(this.hosts.values()).map((h) => {
-      const cap = getAllocatableCapacity(h);
-      if (h.state === "ready") {
-        totalCpus += h.totalCpus;
-        freeCpus += cap.freeCpus;
-        totalMemMb += h.totalMemMb;
-        freeMemMb += cap.freeMemMb;
-      }
-      activeContainers += h.activeContainers;
-      return {
-        hostId: h.hostId,
-        ip: h.ip,
-        quickSync: h.quickSync,
-        state: h.state,
-        activeContainers: h.activeContainers,
-        usedCpus: h.usedCpus,
-        totalCpus: h.totalCpus,
-        usedMemMb: h.usedMemMb,
-        totalMemMb: h.totalMemMb,
-      };
-    });
-    return {
-      cluster: this.clusterName,
-      hostCount: hosts.length,
-      activeContainers,
-      totalCpus,
-      freeCpus,
-      totalMemMb,
-      freeMemMb,
-      hosts,
-    };
-  };
-
-  public allocateContainer = async (opts: {
-    poolName: string;
-    roomId: string;
-    uid: string;
-    isLarge: boolean;
-    providerId: string;
-    limitSize: number;
-  }): Promise<AssignedVM | undefined> => {
-    const spec = getContainerSpec(opts.isLarge);
-
-    if (opts.limitSize > 0) {
-      const { rows } = await postgres.query(
-        `SELECT count(1) FROM vbrowser WHERE pool = $1`,
-        [opts.poolName],
-      );
-      if (Number(rows[0]?.count) >= opts.limitSize) {
-        return undefined;
-      }
-    }
-
-    const host = selectBestFitHost(Array.from(this.hosts.values()), spec);
-    if (!host) {
-      return undefined;
-    }
-
-    // Optimistically reserve resources on the chosen host
-    host.usedCpus += spec.cpus;
-    host.usedMemMb += spec.memMb;
-    host.activeContainers += 1;
-
-    let createdContainerId: string | null = null;
-    try {
-      const created = await this.fetchAgent(host.ip, "/containers", {
-        method: "POST",
-        body: JSON.stringify({
-          cpus: spec.cpus,
-          memMb: spec.memMb,
-          resolution: spec.resolution,
-          image: imageName,
-        }),
-      });
-      createdContainerId = String(created.id);
-      const port = Number(created.port);
-      const pass = String(created.pass);
-      const hostAddr = `${host.ip}:${port}`;
-
-      const ready = await this.waitForContainerReady(hostAddr);
-      if (!ready) {
-        throw new Error(
-          `container ${createdContainerId} on ${hostAddr} timed out`,
-        );
-      }
-
-      const vmid = `${host.hostId}:${createdContainerId}`;
-      const vm: VM = {
-        id: vmid,
-        host: hostAddr,
-        provider: opts.providerId,
-        large: opts.isLarge,
-        region: this.region,
-      };
-
-      await postgres.query(
-        `
-        INSERT INTO vbrowser(pool, vmid, "creationTime", "heartbeatTime", "assignTime", state, "roomId", uid, data, pass, image)
-        VALUES($1, $2, NOW(), NOW(), NOW(), 'used', $3, $4, $5, $6, $7)
-        `,
-        [opts.poolName, vmid, opts.roomId, opts.uid, vm, pass, imageName],
-      );
-      redisCount("vBrowserLaunches");
-
-      return { ...vm, pass, assignTime: Date.now() };
-    } catch (e) {
-      console.warn("[BINPACK-ALLOC-ERROR]", this.clusterName, host.hostId, e);
-      host.usedCpus = Math.max(0, host.usedCpus - spec.cpus);
-      host.usedMemMb = Math.max(0, host.usedMemMb - spec.memMb);
-      host.activeContainers = Math.max(0, host.activeContainers - 1);
-      if (createdContainerId) {
-        void this.fetchAgent(
-          host.ip,
-          `/containers/${encodeURIComponent(createdContainerId)}`,
-          { method: "DELETE" },
-        ).catch(() => {});
-      }
-      return undefined;
-    }
-  };
-
-  public releaseContainer = async (
-    poolName: string,
-    vmid: string,
-    roomId?: string,
-  ): Promise<void> => {
-    if (roomId !== undefined) {
-      const { rows } = await postgres.query(
-        `SELECT "roomId" FROM vbrowser WHERE pool = $1 AND vmid = $2`,
-        [poolName, vmid],
-      );
-      if (rows[0]?.roomId && rows[0]?.roomId !== roomId) {
-        console.log(
-          "[BINPACK-RELEASE] %s: roomId mismatch on %s, expected %s, got %s",
-          poolName,
-          vmid,
-          rows[0]?.roomId,
-          roomId,
-        );
-        return;
-      }
-    }
-
-    const { rows: deletedRows } = await postgres.query(
-      `DELETE FROM vbrowser WHERE pool = $1 AND vmid = $2 RETURNING data`,
-      [poolName, vmid],
-    );
-
-    const sepIdx = vmid.indexOf(":");
-    if (sepIdx <= 0) {
-      return;
-    }
-    const hostId = vmid.slice(0, sepIdx);
-    const containerId = vmid.slice(sepIdx + 1);
-    let ip = this.hosts.get(hostId)?.ip;
-    if (!ip) {
-      const savedHost: string | undefined = deletedRows[0]?.data?.host;
-      if (savedHost) {
-        ip = savedHost.split(":")[0];
-      }
-    }
-    if (!ip) {
-      return;
-    }
-    try {
-      await this.fetchAgent(
-        ip,
-        `/containers/${encodeURIComponent(containerId)}`,
-        { method: "DELETE" },
-      );
-      await this.refreshHostHealth(hostId);
-    } catch (e) {
-      console.warn("[BINPACK-RELEASE-ERROR]", this.clusterName, vmid, e);
-    }
-  };
-
-  private refreshHostHealth = async (hostId: string) => {
-    const host = this.hosts.get(hostId);
-    if (!host || !host.ip) {
-      return;
-    }
-
-    try {
-      const health = await this.fetchAgent(host.ip, "/health", {
-        method: "GET",
-        signal: AbortSignal.timeout(3000),
-      });
-      const containers: HostContainerInfo[] = health.containers || [];
-      host.totalCpus = Number(health.totalCpus) || host.totalCpus;
-      host.totalMemMb = Number(health.totalMemMb) || host.totalMemMb;
-      host.maxSlots = Number(health.maxSlots) || 64;
-      host.quickSync = Boolean(health.quickSync);
-      host.activeContainers = containers.length;
-      host.usedCpus = containers.reduce((sum, c) => sum + (c.cpus || 0), 0);
-      host.usedMemMb = containers.reduce((sum, c) => sum + (c.memMb || 0), 0);
-
-      if (host.state === "staging") {
-        host.state = "ready";
-        console.log(
-          "[BINPACK-HOST] %s: host %s (%s) ready (%d vCPU, %d MB, quickSync=%s)",
-          this.clusterName,
-          hostId,
-          host.ip,
-          host.totalCpus,
-          host.totalMemMb,
-          host.quickSync,
-        );
-      }
-    } catch {
-      if (host.state === "ready") {
-        host.state = "staging";
-      }
-    }
-  };
-
-  private cleanupCluster = async () => {
-    const poolNames = Array.from(this.poolNames);
-    if (poolNames.length === 0) {
-      return;
-    }
-
-    // 1. Release stale sessions whose room heartbeat expired (> 5 minutes)
-    const { rows: staleRows } = await postgres.query(
-      `SELECT pool, vmid FROM vbrowser
-       WHERE pool = ANY($1)
-       AND ("heartbeatTime" IS NULL OR "heartbeatTime" < NOW() - INTERVAL '5 minutes')`,
-      [poolNames],
-    );
-    for (const row of staleRows) {
-      redisCount("vBrowserCleanup");
-      console.log("[BINPACK-CLEANUP] stale session %s %s", row.pool, row.vmid);
-      await this.releaseContainer(row.pool, row.vmid);
-    }
-
-    // 2. Remove orphaned containers running on ready hosts that have no DB record
-    const { rows: activeRows } = await postgres.query(
-      `SELECT vmid FROM vbrowser WHERE pool = ANY($1)`,
-      [poolNames],
-    );
-    const activeVmids = new Set(activeRows.map((r: any) => String(r.vmid)));
-    const now = Date.now();
-    for (const host of this.hosts.values()) {
-      if (host.state !== "ready" || !host.ip) {
-        continue;
-      }
-      try {
-        const { containers } = await this.fetchAgent(host.ip, "/containers", {
-          method: "GET",
-        });
-        for (const c of (containers || []) as HostContainerInfo[]) {
-          const vmid = `${host.hostId}:${c.id}`;
-          const createdMs = c.createdAt ? new Date(c.createdAt).getTime() : 0;
-          if (
-            !activeVmids.has(vmid) &&
-            now - createdMs > CONTAINER_ORPHAN_GRACE_MS
-          ) {
-            console.log(
-              "[BINPACK-CLEANUP] removing orphaned container %s on host %s",
-              c.id,
-              host.hostId,
-            );
-            await this.fetchAgent(
-              host.ip,
-              `/containers/${encodeURIComponent(c.id)}`,
-              { method: "DELETE" },
-            );
-          }
-        }
-      } catch (e) {
-        console.warn(
-          "[BINPACK-CLEANUP-HOST-ERROR]",
-          this.clusterName,
-          host.hostId,
-          e,
-        );
-      }
-    }
-  };
-
-  public start = () => {
-    if (this.started) {
-      return;
-    }
-    this.started = true;
-    console.log("[BINPACK] starting host cluster %s", this.clusterName);
-
-    setImmediate(async () => {
-      while (true) {
-        try {
-          await Promise.allSettled(
-            Array.from(this.hosts.keys()).map((id) =>
-              this.refreshHostHealth(id),
-            ),
-          );
-        } catch (e) {
-          console.warn("[BINPACK-POLL-ERROR]", this.clusterName, e);
-        }
-        await new Promise((resolve) =>
-          setTimeout(resolve, HOST_POLL_INTERVAL_MS),
-        );
-      }
-    });
-
-    setImmediate(async () => {
-      while (true) {
-        try {
-          await this.cleanupCluster();
-        } catch (e) {
-          console.warn("[BINPACK-CLEANUP-ERROR]", this.clusterName, e);
-        }
-        await new Promise((resolve) =>
-          setTimeout(resolve, HOST_CLEANUP_INTERVAL_MS),
-        );
-      }
-    });
-  };
+function getAgentPort(): number {
+  return Number(config.BINPACK_HOST_AGENT_PORT) || 4000;
 }
 
-const clusterRegistry = new Map<string, BinPackHostCluster>();
-
-function getOrCreateBinPackCluster(region: PoolRegion): BinPackHostCluster {
-  let cluster = clusterRegistry.get(region);
-  if (!cluster) {
-    cluster = new BinPackHostCluster(region);
-    clusterRegistry.set(region, cluster);
+async function fetchAgent(ip: string, path: string, init?: RequestInit) {
+  const url = `http://${ip}:${getAgentPort()}${path}`;
+  const resp = await fetch(url, {
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      "x-admin-key": config.VBROWSER_ADMIN_KEY,
+      ...(init?.headers || {}),
+    },
+    signal: init?.signal ?? AbortSignal.timeout(10_000),
+  });
+  if (!resp.ok) {
+    throw Object.assign(
+      new Error(`Agent ${path} HTTP ${resp.status}: ${await resp.text()}`),
+      { status: resp.status },
+    );
   }
-  return cluster;
+  return resp.json();
+}
+
+async function waitForContainerReady(hostAddr: string): Promise<boolean> {
+  const deadline = Date.now() + CONTAINER_READY_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    try {
+      const resp = await fetch(`http://${hostAddr}/health`, {
+        signal: AbortSignal.timeout(1000),
+      });
+      if (resp.ok) {
+        return true;
+      }
+    } catch {
+      // Container still starting Chromium/Neko
+    }
+    await new Promise((resolve) => setTimeout(resolve, CONTAINER_READY_POLL_MS));
+  }
+  return false;
+}
+
+async function refreshHostHealth(ip: string): Promise<void> {
+  const host = hostsByIp.get(ip);
+  if (!host) {
+    return;
+  }
+  try {
+    const health = await fetchAgent(ip, "/health", {
+      method: "GET",
+      signal: AbortSignal.timeout(3000),
+    });
+    const containers: HostContainerInfo[] = health.containers || [];
+    host.totalCpus = Number(health.totalCpus) || host.totalCpus;
+    host.totalMemMb = Number(health.totalMemMb) || host.totalMemMb;
+    host.maxSlots = Number(health.maxSlots) || 64;
+    host.quickSync = Boolean(health.quickSync);
+    host.activeContainers = containers.length;
+    host.usedCpus = containers.reduce((sum, c) => sum + (c.cpus || 0), 0);
+    host.usedMemMb = containers.reduce((sum, c) => sum + (c.memMb || 0), 0);
+
+    if (host.state === "staging") {
+      host.state = "ready";
+      console.log(
+        "[BINPACK-HOST] %s ready (%d vCPU, %d MB, quickSync=%s)",
+        ip,
+        host.totalCpus,
+        host.totalMemMb,
+        host.quickSync,
+      );
+    }
+  } catch {
+    if (host.state === "ready") {
+      host.state = "staging";
+    }
+  }
+}
+
+async function releaseContainer(
+  poolName: string,
+  vmid: string,
+  roomId?: string,
+): Promise<void> {
+  if (roomId !== undefined) {
+    const { rows } = await postgres.query(
+      `SELECT "roomId" FROM vbrowser WHERE pool = $1 AND vmid = $2`,
+      [poolName, vmid],
+    );
+    if (rows[0]?.roomId && rows[0]?.roomId !== roomId) {
+      console.log(
+        "[BINPACK-RELEASE] %s: roomId mismatch on %s, expected %s, got %s",
+        poolName,
+        vmid,
+        rows[0]?.roomId,
+        roomId,
+      );
+      return;
+    }
+  }
+
+  const { rows: deletedRows } = await postgres.query(
+    `DELETE FROM vbrowser WHERE pool = $1 AND vmid = $2 RETURNING data`,
+    [poolName, vmid],
+  );
+
+  const sepIdx = vmid.indexOf(":");
+  if (sepIdx <= 0) {
+    return;
+  }
+  const hostId = vmid.slice(0, sepIdx);
+  const containerId = vmid.slice(sepIdx + 1);
+  let ip = hostId.startsWith("static-") ? hostId.slice("static-".length) : "";
+  if (!ip) {
+    const savedHost: string | undefined = deletedRows[0]?.data?.host;
+    if (savedHost) {
+      ip = savedHost.split(":")[0];
+    }
+  }
+  if (!ip) {
+    return;
+  }
+  try {
+    await fetchAgent(ip, `/containers/${encodeURIComponent(containerId)}`, {
+      method: "DELETE",
+    });
+    await refreshHostHealth(ip);
+  } catch (e) {
+    console.warn("[BINPACK-RELEASE-ERROR]", poolName, vmid, e);
+  }
+}
+
+async function cleanupSharedHosts(): Promise<void> {
+  const poolNames = Array.from(registeredPools);
+  if (poolNames.length === 0) {
+    return;
+  }
+
+  // 1. Release stale sessions whose room heartbeat expired (> 5 minutes)
+  const { rows: staleRows } = await postgres.query(
+    `SELECT pool, vmid FROM vbrowser
+     WHERE pool = ANY($1)
+     AND ("heartbeatTime" IS NULL OR "heartbeatTime" < NOW() - INTERVAL '5 minutes')`,
+    [poolNames],
+  );
+  for (const row of staleRows) {
+    redisCount("vBrowserCleanup");
+    console.log("[BINPACK-CLEANUP] stale session %s %s", row.pool, row.vmid);
+    await releaseContainer(row.pool, row.vmid);
+  }
+
+  // 2. Remove orphaned containers running on ready hosts that have no DB record
+  const { rows: activeRows } = await postgres.query(
+    `SELECT vmid FROM vbrowser WHERE pool = ANY($1)`,
+    [poolNames],
+  );
+  const activeVmids = new Set(activeRows.map((r: any) => String(r.vmid)));
+  const now = Date.now();
+  for (const host of hostsByIp.values()) {
+    if (host.state !== "ready") {
+      continue;
+    }
+    try {
+      const { containers } = await fetchAgent(host.ip, "/containers", {
+        method: "GET",
+      });
+      for (const c of (containers || []) as HostContainerInfo[]) {
+        const vmid = `${host.hostId}:${c.id}`;
+        const createdMs = c.createdAt ? new Date(c.createdAt).getTime() : 0;
+        if (
+          !activeVmids.has(vmid) &&
+          now - createdMs > CONTAINER_ORPHAN_GRACE_MS
+        ) {
+          console.log(
+            "[BINPACK-CLEANUP] removing orphaned container %s on host %s",
+            c.id,
+            host.ip,
+          );
+          await fetchAgent(host.ip, `/containers/${encodeURIComponent(c.id)}`, {
+            method: "DELETE",
+          });
+        }
+      }
+    } catch (e) {
+      console.warn("[BINPACK-CLEANUP-HOST-ERROR]", host.ip, e);
+    }
+  }
+}
+
+function ensureBackgroundLoops(): void {
+  if (backgroundLoopsStarted) {
+    return;
+  }
+  backgroundLoopsStarted = true;
+  console.log("[BINPACK] starting host health & cleanup loops");
+
+  setImmediate(async () => {
+    while (true) {
+      try {
+        await Promise.allSettled(
+          Array.from(hostsByIp.keys()).map((ip) => refreshHostHealth(ip)),
+        );
+      } catch (e) {
+        console.warn("[BINPACK-POLL-ERROR]", e);
+      }
+      await new Promise((resolve) => setTimeout(resolve, HOST_POLL_INTERVAL_MS));
+    }
+  });
+
+  setImmediate(async () => {
+    while (true) {
+      try {
+        await cleanupSharedHosts();
+      } catch (e) {
+        console.warn("[BINPACK-CLEANUP-ERROR]", e);
+      }
+      await new Promise((resolve) =>
+        setTimeout(resolve, HOST_CLEANUP_INTERVAL_MS),
+      );
+    }
+  });
 }
 
 /**
@@ -585,44 +363,74 @@ export class BinPackVMManager extends VMManager {
   reuseVMs = false;
   imageId = imageName;
 
-  private cluster: BinPackHostCluster;
+  private hostIps: string[];
 
   constructor(poolConfig: PoolConfig) {
     super(poolConfig);
-    this.cluster = getOrCreateBinPackCluster(poolConfig.region);
-    this.cluster.registerStaticHosts(parseStaticHostList(poolConfig.hostname));
+    this.hostIps = parseStaticHostList(poolConfig.hostname);
+    for (const ip of this.hostIps) {
+      if (!hostsByIp.has(ip)) {
+        hostsByIp.set(ip, {
+          hostId: `static-${ip}`,
+          ip,
+          state: "staging",
+          creationTime: Date.now(),
+          totalCpus: 0,
+          totalMemMb: 0,
+          usedCpus: 0,
+          usedMemMb: 0,
+          activeContainers: 0,
+          maxSlots: 64,
+          quickSync: false,
+        });
+      }
+    }
   }
 
-  public getClusterStats = () => {
-    return this.cluster.getClusterStats();
+  private getHosts = (): HostNodeState[] => {
+    return this.hostIps
+      .map((ip) => hostsByIp.get(ip))
+      .filter((h): h is HostNodeState => Boolean(h));
   };
 
   public override getTargetBuffer = () => {
     return 0;
   };
 
-  public override getAvailableCount = async (): Promise<number> => {
-    const clusterSlots = this.cluster.getAvailableSlotsFor(this.isLarge);
-    const limit = this.getLimitSize();
-    if (limit > 0) {
-      const current = await this.getCurrentSize();
-      return Math.max(0, Math.min(clusterSlots, limit - current));
-    }
-    return clusterSlots;
-  };
-
-  public override getStagingCount = async (): Promise<number> => {
-    return 0;
-  };
-
   public override getAvailableVBrowsers = async (): Promise<string[]> => {
-    const slotIds = this.cluster.getAvailableSlotIdsFor(this.isLarge);
+    const spec = getContainerSpec(this.isLarge);
+    const slotIds: string[] = [];
+    for (const host of this.getHosts()) {
+      if (host.state !== "ready") {
+        continue;
+      }
+      const cap = getAllocatableCapacity(host);
+      const fit = Math.max(
+        0,
+        Math.min(
+          Math.floor(cap.freeCpus / spec.cpus),
+          Math.floor(cap.freeMemMb / spec.memMb),
+          cap.freeSlots,
+        ),
+      );
+      for (let i = 0; i < fit; i++) {
+        slotIds.push(`${host.ip}:slot-${i}`);
+      }
+    }
     const limit = this.getLimitSize();
     if (limit > 0) {
       const current = await this.getCurrentSize();
       return slotIds.slice(0, Math.max(0, limit - current));
     }
     return slotIds;
+  };
+
+  public override getAvailableCount = async (): Promise<number> => {
+    return (await this.getAvailableVBrowsers()).length;
+  };
+
+  public override getStagingCount = async (): Promise<number> => {
+    return 0;
   };
 
   public override getStagingVBrowsers = async (): Promise<string[]> => {
@@ -636,26 +444,95 @@ export class BinPackVMManager extends VMManager {
     if (!roomId || !uid) {
       return undefined;
     }
-    return this.cluster.allocateContainer({
-      poolName: this.getPoolName(),
-      roomId,
-      uid,
-      isLarge: this.isLarge,
-      providerId: this.id,
-      limitSize: this.getLimitSize(),
-    });
+
+    const poolName = this.getPoolName();
+    const limit = this.getLimitSize();
+    if (limit > 0) {
+      const current = await this.getCurrentSize();
+      if (current >= limit) {
+        return undefined;
+      }
+    }
+
+    const spec = getContainerSpec(this.isLarge);
+    const host = selectBestFitHost(this.getHosts(), spec);
+    if (!host) {
+      return undefined;
+    }
+
+    // Optimistically reserve resources on the chosen host
+    host.usedCpus += spec.cpus;
+    host.usedMemMb += spec.memMb;
+    host.activeContainers += 1;
+
+    let createdContainerId: string | null = null;
+    try {
+      const created = await fetchAgent(host.ip, "/containers", {
+        method: "POST",
+        body: JSON.stringify({
+          cpus: spec.cpus,
+          memMb: spec.memMb,
+          resolution: spec.resolution,
+          image: imageName,
+        }),
+      });
+      createdContainerId = String(created.id);
+      const port = Number(created.port);
+      const pass = String(created.pass);
+      const hostAddr = `${host.ip}:${port}`;
+
+      const ready = await waitForContainerReady(hostAddr);
+      if (!ready) {
+        throw new Error(
+          `container ${createdContainerId} on ${hostAddr} timed out`,
+        );
+      }
+
+      const vmid = `${host.hostId}:${createdContainerId}`;
+      const vm: VM = {
+        id: vmid,
+        host: hostAddr,
+        provider: this.id,
+        large: this.isLarge,
+        region: this.region,
+      };
+
+      await postgres.query(
+        `
+        INSERT INTO vbrowser(pool, vmid, "creationTime", "heartbeatTime", "assignTime", state, "roomId", uid, data, pass, image)
+        VALUES($1, $2, NOW(), NOW(), NOW(), 'used', $3, $4, $5, $6, $7)
+        `,
+        [poolName, vmid, roomId, uid, vm, pass, imageName],
+      );
+      redisCount("vBrowserLaunches");
+
+      return { ...vm, pass, assignTime: Date.now() };
+    } catch (e) {
+      console.warn("[BINPACK-ALLOC-ERROR]", poolName, host.ip, e);
+      host.usedCpus = Math.max(0, host.usedCpus - spec.cpus);
+      host.usedMemMb = Math.max(0, host.usedMemMb - spec.memMb);
+      host.activeContainers = Math.max(0, host.activeContainers - 1);
+      if (createdContainerId) {
+        void fetchAgent(
+          host.ip,
+          `/containers/${encodeURIComponent(createdContainerId)}`,
+          { method: "DELETE" },
+        ).catch(() => {});
+      }
+      return undefined;
+    }
   };
 
   public override resetVM = async (
     vmid: string,
     roomId?: string,
   ): Promise<void> => {
-    await this.cluster.releaseContainer(this.getPoolName(), vmid, roomId);
+    await releaseContainer(this.getPoolName(), vmid, roomId);
   };
 
   public override runBackgroundJobs = async () => {
-    this.cluster.registerPool(this.getPoolName());
-    this.cluster.start();
+    registeredPools.add(this.getPoolName());
+    ensureBackgroundLoops();
   };
 
   protected startVM = async (_name: string): Promise<string> => {
@@ -667,11 +544,11 @@ export class BinPackVMManager extends VMManager {
   protected reimageVM = async (_id: string): Promise<void> => {};
 
   protected terminateVM = async (id: string): Promise<void> => {
-    await this.cluster.releaseContainer(this.getPoolName(), id);
+    await releaseContainer(this.getPoolName(), id);
   };
 
   public getVM = async (_id: string): Promise<VM> => {
-    throw new Error("BinPack manages containers via BinPackHostCluster");
+    throw new Error("BinPack manages containers directly via host agent");
   };
 
   protected listVMs = async (_filter: string): Promise<VM[]> => {
