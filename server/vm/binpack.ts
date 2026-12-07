@@ -381,13 +381,13 @@ export class BinPackVMManager extends VMManager {
     }
   };
 
-  public override runBackgroundJobs = async () => {
-    console.log("[VMWORKER] %s: starting cleanup job", this.getPoolName());
-    this.startCleanupLoop();
+  public override startVMWrapper = async (): Promise<string> => {
+    // BinPack creates containers on demand in assignVM rather than pre-staging
+    return "";
   };
 
   protected startVM = async (_name: string): Promise<string> => {
-    throw new Error("BinPack allocates containers on demand via assignVM");
+    return "";
   };
 
   protected rebootVM = async (_id: string): Promise<void> => {};
