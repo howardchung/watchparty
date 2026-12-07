@@ -7,7 +7,6 @@ import { imageName, type PoolConfig } from "./utils.ts";
 
 const postgres = !pg ? (null as unknown as Client) : pg;
 
-const HOST_CLEANUP_INTERVAL_MS = 5 * 60 * 1000;
 const CONTAINER_READY_TIMEOUT_MS = 20 * 1000;
 const CONTAINER_READY_POLL_MS = 500;
 const CONTAINER_ORPHAN_GRACE_MS = 60 * 1000;
@@ -382,74 +381,9 @@ export class BinPackVMManager extends VMManager {
     }
   };
 
-  private cleanupPool = async (): Promise<void> => {
-    const poolName = this.getPoolName();
-
-    // 1. Release stale sessions whose room heartbeat expired (> 5 minutes)
-    const { rows: staleRows } = await postgres.query(
-      `SELECT vmid FROM vbrowser
-       WHERE pool = $1
-       AND ("heartbeatTime" IS NULL OR "heartbeatTime" < NOW() - INTERVAL '5 minutes')`,
-      [poolName],
-    );
-    for (const row of staleRows) {
-      redisCount("vBrowserCleanup");
-      console.log("[BINPACK-CLEANUP] stale session %s %s", poolName, row.vmid);
-      await this.resetVM(row.vmid);
-    }
-
-    // 2. Remove orphaned containers for this pool that have no DB record
-    const { rows: activeRows } = await postgres.query(
-      `SELECT vmid FROM vbrowser WHERE pool = $1`,
-      [poolName],
-    );
-    const activeVmids = new Set(activeRows.map((r: any) => String(r.vmid)));
-    const now = Date.now();
-    for (const ip of this.hostIps) {
-      try {
-        const { containers } = await fetchAgent(ip, "/containers", {
-          method: "GET",
-        });
-        for (const c of (containers || []) as HostContainerInfo[]) {
-          if (c.pool !== poolName) {
-            continue;
-          }
-          const vmid = `static-${ip}:${c.id}`;
-          const createdMs = c.createdAt ? new Date(c.createdAt).getTime() : 0;
-          if (
-            !activeVmids.has(vmid) &&
-            now - createdMs > CONTAINER_ORPHAN_GRACE_MS
-          ) {
-            console.log(
-              "[BINPACK-CLEANUP] removing orphaned container %s on host %s",
-              c.id,
-              ip,
-            );
-            await fetchAgent(ip, `/containers/${encodeURIComponent(c.id)}`, {
-              method: "DELETE",
-            });
-          }
-        }
-      } catch (e) {
-        console.warn("[BINPACK-CLEANUP-HOST-ERROR]", poolName, ip, e);
-      }
-    }
-  };
-
   public override runBackgroundJobs = async () => {
-    console.log("[BINPACK] starting cleanup job for %s", this.getPoolName());
-    setImmediate(async () => {
-      while (true) {
-        try {
-          await this.cleanupPool();
-        } catch (e) {
-          console.warn("[BINPACK-CLEANUP-ERROR]", this.getPoolName(), e);
-        }
-        await new Promise((resolve) =>
-          setTimeout(resolve, HOST_CLEANUP_INTERVAL_MS),
-        );
-      }
-    });
+    console.log("[VMWORKER] %s: starting cleanup job", this.getPoolName());
+    this.startCleanupLoop();
   };
 
   protected startVM = async (_name: string): Promise<string> => {
@@ -469,7 +403,35 @@ export class BinPackVMManager extends VMManager {
   };
 
   protected listVMs = async (_filter: string): Promise<VM[]> => {
-    return [];
+    const poolName = this.getPoolName();
+    const now = Date.now();
+    const vms: VM[] = [];
+    for (const ip of this.hostIps) {
+      try {
+        const { containers } = await fetchAgent(ip, "/containers", {
+          method: "GET",
+        });
+        for (const c of (containers || []) as HostContainerInfo[]) {
+          if (c.pool !== poolName) {
+            continue;
+          }
+          const createdMs = c.createdAt ? new Date(c.createdAt).getTime() : 0;
+          if (now - createdMs <= CONTAINER_ORPHAN_GRACE_MS) {
+            continue;
+          }
+          vms.push({
+            id: `static-${ip}:${c.id}`,
+            host: `${ip}:${c.port}`,
+            provider: this.id,
+            large: this.isLarge,
+            region: this.region,
+          });
+        }
+      } catch (e) {
+        console.warn("[BINPACK-LIST-ERROR]", poolName, ip, e);
+      }
+    }
+    return vms;
   };
 
   protected powerOn = async (_id: string): Promise<void> => {};

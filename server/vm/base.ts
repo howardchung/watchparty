@@ -348,6 +348,73 @@ export abstract class VMManager {
     }
   };
 
+  protected cleanupVMGroup = async () => {
+    // Reset hanging VMs
+    // It's possible we created a VM but lost track of it
+    // Take the list of VMs from API
+    // subtract VMs that have a heartbeat or available or staging
+    let allVMs = [];
+    try {
+      allVMs = await this.listVMs(this.getTag());
+    } catch (e) {
+      console.log(
+        "[CLEANUP] %s: failed to fetch VM list",
+        this.getPoolName(),
+      );
+      return;
+    }
+    const { rows } = await postgres.query(
+      `
+      SELECT vmid from vbrowser
+      WHERE pool = $1
+      AND
+      ("heartbeatTime" > (NOW() - INTERVAL '5 minutes')
+      OR state = 'staging'
+      OR state = 'available')
+      `,
+      [this.getPoolName()],
+    );
+    const inUse = new Set(rows.map((row: any) => row.vmid));
+    console.log(
+      "[CLEANUP] %s: found %s VMs, %s to keep",
+      this.getPoolName(),
+      allVMs.length,
+      inUse.size,
+    );
+    for (let server of allVMs) {
+      if (!inUse.has(server.id)) {
+        redisCount("vBrowserCleanup");
+        console.log("[CLEANUP]", this.getPoolName(), server.id);
+        try {
+          await this.resetVM(server.id);
+          //this.terminateVMWrapper(server.id);
+        } catch (e: any) {
+          console.warn("[CLEANUP]", this.getPoolName(), e);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+      }
+    }
+  };
+
+  protected startCleanupLoop = () => {
+    setImmediate(async () => {
+      while (true) {
+        console.time(this.getPoolName() + ":cleanup");
+        try {
+          await this.cleanupVMGroup();
+        } catch (e: any) {
+          console.warn(
+            "[CLEANUPVMGROUP-ERROR]",
+            this.getPoolName(),
+            e.response?.data,
+          );
+        }
+        console.timeEnd(this.getPoolName() + ":cleanup");
+        await new Promise((resolve) => setTimeout(resolve, cleanupInterval));
+      }
+    });
+  };
+
   public runBackgroundJobs = async () => {
     const resizeVMGroupIncr = async () => {
       const availableCount = await this.getAvailableCount();
@@ -419,54 +486,6 @@ export abstract class VMManager {
         if (first) {
           console.log("[RESIZE-DECR] %s: %s", this.getPoolName(), first.vmid);
           await this.terminateVMWrapper(first.vmid);
-        }
-      }
-    };
-
-    const cleanupVMGroup = async () => {
-      // Reset hanging VMs
-      // It's possible we created a VM but lost track of it
-      // Take the list of VMs from API
-      // subtract VMs that have a heartbeat or available or staging
-      let allVMs = [];
-      try {
-        allVMs = await this.listVMs(this.getTag());
-      } catch (e) {
-        console.log(
-          "[CLEANUP] %s: failed to fetch VM list",
-          this.getPoolName(),
-        );
-        return;
-      }
-      const { rows } = await postgres.query(
-        `
-        SELECT vmid from vbrowser
-        WHERE pool = $1
-        AND
-        ("heartbeatTime" > (NOW() - INTERVAL '5 minutes')
-        OR state = 'staging'
-        OR state = 'available')
-        `,
-        [this.getPoolName()],
-      );
-      const inUse = new Set(rows.map((row: any) => row.vmid));
-      console.log(
-        "[CLEANUP] %s: found %s VMs, %s to keep",
-        this.getPoolName(),
-        allVMs.length,
-        inUse.size,
-      );
-      for (let server of allVMs) {
-        if (!inUse.has(server.id)) {
-          redisCount("vBrowserCleanup");
-          console.log("[CLEANUP]", this.getPoolName(), server.id);
-          try {
-            await this.resetVM(server.id);
-            //this.terminateVMWrapper(server.id);
-          } catch (e: any) {
-            console.warn("[CLEANUP]", this.getPoolName(), e);
-          }
-          await new Promise((resolve) => setTimeout(resolve, 2000));
         }
       }
     };
@@ -629,22 +648,7 @@ export abstract class VMManager {
 
     // The following may take a while per iteration
     // Use while loop and delay between iterations rather than setInterval to avoid stacking requests
-    setImmediate(async () => {
-      while (true) {
-        console.time(this.getPoolName() + ":cleanup");
-        try {
-          await cleanupVMGroup();
-        } catch (e: any) {
-          console.warn(
-            "[CLEANUPVMGROUP-ERROR]",
-            this.getPoolName(),
-            e.response?.data,
-          );
-        }
-        console.timeEnd(this.getPoolName() + ":cleanup");
-        await new Promise((resolve) => setTimeout(resolve, cleanupInterval));
-      }
-    });
+    this.startCleanupLoop();
 
     setImmediate(async () => {
       while (true) {
