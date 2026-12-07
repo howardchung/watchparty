@@ -20,6 +20,8 @@ PORT = int(os.environ.get("BINPACK_HOST_AGENT_PORT", "4000"))
 ADMIN_KEY = os.environ.get("VBROWSER_ADMIN_KEY", "")
 DEFAULT_IMAGE = os.environ.get("VBROWSER_IMAGE", "howardc93/vbrowser")
 MAX_SLOTS = int(os.environ.get("BINPACK_MAX_SLOTS", "64"))
+RESERVED_CPUS = int(os.environ.get("BINPACK_RESERVED_CPUS", "1"))
+RESERVED_MEM_MB = int(os.environ.get("BINPACK_RESERVED_MEM_MB", "1024"))
 QUICKSYNC_MODE = os.environ.get("BINPACK_QUICKSYNC", "auto").lower()
 VAAPI_DRIVER = os.environ.get("BINPACK_VAAPI_DRIVER", "iHD")
 DRI_RENDER_NODE = "/dev/dri/renderD128"
@@ -99,6 +101,7 @@ def list_containers() -> list[dict]:
             "port": BASE_HTTP_PORT + index if index >= 0 else 0,
             "cpus": int(labels.get("vbrowser_cpus", 0) or 0),
             "memMb": int(labels.get("vbrowser_mem_mb", 0) or 0),
+            "pool": labels.get("vbrowser_pool", ""),
             "createdAt": c.get("Created", ""),
         })
     return result
@@ -119,9 +122,22 @@ def create_container(opts: dict) -> dict:
         if isinstance(raw_image, str) and raw_image.strip()
         else DEFAULT_IMAGE
     )
+    raw_pool = opts.get("pool")
+    pool = (
+        raw_pool.strip()
+        if isinstance(raw_pool, str) and VALID_ID_RE.match(raw_pool.strip())
+        else ""
+    )
 
     with allocate_lock:
         existing = list_containers()
+        used_cpus = sum(c["cpus"] for c in existing)
+        used_mem_mb = sum(c["memMb"] for c in existing)
+        usable_cpus = max(0, (os.cpu_count() or 0) - RESERVED_CPUS)
+        usable_mem_mb = max(0, get_total_mem_mb() - RESERVED_MEM_MB)
+        if used_cpus + cpus > usable_cpus or used_mem_mb + mem_mb > usable_mem_mb:
+            raise HttpError(503, "insufficient host capacity")
+
         used_indices = {c["index"] for c in existing}
         index = next((i for i in range(MAX_SLOTS) if i not in used_indices), -1)
         if index == -1:
@@ -156,6 +172,8 @@ def create_container(opts: dict) -> dict:
             f"vbrowser_cpus={cpus}",
             "-l",
             f"vbrowser_mem_mb={mem_mb}",
+            "-l",
+            f"vbrowser_pool={pool}",
             "-e",
             "DISPLAY=:99.0",
             "-e",
