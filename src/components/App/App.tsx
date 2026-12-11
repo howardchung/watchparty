@@ -1945,7 +1945,13 @@ export class App extends React.Component<AppProps, AppState> {
   };
 
   onFullScreenChange = () => {
-    this.setState({ fullScreen: Boolean(document.fullscreenElement) });
+    this.setState({
+      fullScreen: Boolean(
+        document.fullscreenElement ??
+          (document as Document & { webkitFullscreenElement?: Element | null })
+            .webkitFullscreenElement,
+      ),
+    });
     setTimeout(() => this.chatRef.current?.scrollToBottom(), 100);
   };
 
@@ -1973,33 +1979,54 @@ export class App extends React.Component<AppProps, AppState> {
     let container = document.body as HTMLElement;
     if (bVideoOnly || isMobile()) {
       const vBrowserParent = document.getElementById("leftVideoParent");
-      if (this.playingVBrowser() && vBrowserParent?.requestFullscreen) {
+      if (this.playingVBrowser() && vBrowserParent) {
         // vbrowser needs to fullscreen the control wrapper div
         container = vBrowserParent;
       } else {
-        // fullscreen just the video
-        container = this.Player().getVideoEl();
+        // Fullscreen the player container rather than the <video>/<iframe>
+        // itself. Several browsers don't render native text-track captions
+        // when the <video> element is the fullscreen element (subtitles
+        // disappear in Firefox/Safari), and the video loses its page
+        // styling/sizing. Fullscreening a wrapper keeps caption rendering
+        // identical to the windowed/theater cases.
+        container =
+          document.getElementById("playerContainer") ??
+          this.Player().getVideoEl();
       }
     }
-    if (
-      !container.requestFullscreen &&
-      //@ts-expect-error
-      container.webkitEnterFullScreen
-    ) {
-      // e.g. iPhone doesn't allow requestFullscreen
-      //@ts-expect-error
-      container.webkitEnterFullscreen();
+    const enterFullscreen =
+      container.requestFullscreen?.bind(container) ??
+      (
+        container as HTMLElement & {
+          webkitRequestFullscreen?: () => Promise<void>;
+        }
+      ).webkitRequestFullscreen?.bind(container);
+    if (!enterFullscreen) {
+      // e.g. iPhone doesn't allow element.requestFullscreen; only the
+      // video element's native fullscreen player is available there
+      const videoEl = this.Player().getVideoEl() as HTMLVideoElement & {
+        webkitEnterFullscreen?: () => void;
+      };
+      videoEl?.webkitEnterFullscreen?.();
       return;
     }
-    if (!document.fullscreenElement) {
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void>;
+    };
+    const fullscreenElement =
+      document.fullscreenElement ?? doc.webkitFullscreenElement;
+    if (!fullscreenElement) {
       // not currently in fullscreen
-      await container.requestFullscreen();
+      await enterFullscreen();
     } else {
       // e.g. switching from video fullscreen to theater mode
-      const bChangeElements = document.fullscreenElement !== container;
-      await document.exitFullscreen();
+      const bChangeElements = fullscreenElement !== container;
+      await (document.exitFullscreen ?? doc.webkitExitFullscreen)?.call(
+        document,
+      );
       if (bChangeElements) {
-        await container.requestFullscreen();
+        await enterFullscreen();
       }
     }
   };
@@ -2594,7 +2621,7 @@ export class App extends React.Component<AppProps, AppState> {
                   </React.Fragment>
                 )}
                 <div style={{ flexGrow: 1, position: "relative" }}>
-                  <div className={styles.playerContainer}>
+                  <div id="playerContainer" className={styles.playerContainer}>
                     {!this.state.isAutoPlayable && this.state.roomMedia && (
                       <Overlay className={styles.flexCenter}>
                         <Button
