@@ -5,7 +5,7 @@ const MAX_FILE_BYTES = 10 * 1024 * 1024; // 10 MiB per segment/playlist
 const REDIS_TOKEN_PREFIX = "hls:token:";
 const REDIS_FILE_PREFIX = "hls:file:";
 const TOKEN_TTL_SECONDS = 120; // Sliding TTL refreshed on uploads
-const SEGMENT_TTL_SECONDS = 60; // Auto-evict old media segments
+const SEGMENT_TTL_SECONDS = 15; // Auto-evict old media segments (live window is 6x1s)
 const STICKY_TTL_SECONDS = 12 * 60 * 60; // 12h for tiny master.m3u8 & init-*.m4s
 
 // Fallback in-memory store when Redis is not configured (e.g. local dev)
@@ -135,7 +135,9 @@ export async function putHlsFile(
 
   const ttlSeconds = isStickyFile(filename)
     ? STICKY_TTL_SECONDS
-    : SEGMENT_TTL_SECONDS;
+    : isPlaylistFile(filename)
+      ? TOKEN_TTL_SECONDS
+      : SEGMENT_TTL_SECONDS;
   const key = fileKey(streamId, filename);
 
   if (redis) {
