@@ -68,13 +68,7 @@ import styles from "./App.module.css";
 import config from "../../config";
 import { MetadataContext } from "../../MetadataContext";
 import ChatVideoCard from "../ChatVideoCard/ChatVideoCard";
-import {
-  ActionIcon,
-  Badge,
-  TextInput,
-  Button,
-  Tooltip,
-} from "@mantine/core";
+import { ActionIcon, Badge, TextInput, Button, Tooltip } from "@mantine/core";
 import {
   IconAntennaBars5,
   IconBrowser,
@@ -577,7 +571,7 @@ export class App extends React.Component<AppProps, AppState> {
           if (isMagnet(src)) {
             // WebTorrent
             if (!window.watchparty.webtorrent) {
-              const WebTorrent = (await import('webtorrent')).default;
+              const WebTorrent = (await import("webtorrent")).default;
               window.watchparty.webtorrent = new WebTorrent();
               const reg = await navigator.serviceWorker?.register("/sw.min.js");
               const worker = reg.active || reg.waiting || reg.installing;
@@ -1153,14 +1147,21 @@ export class App extends React.Component<AppProps, AppState> {
     }
   };
 
-  // Plays a local File on leftVideo via ClientTranscoder (falling back to native
-  // URL.createObjectURL if WebCodecs/MSE is unavailable or fails to start).
+  // Plays a local File on leftVideo natively (or via ClientTranscoder when useConvert is true) and
+  // captures its MediaStream so file sharing uses the exact same P2P/Relay pipeline as screenshare.
   loadFileOnVideo = async (
     file: File,
     leftVideo: HTMLVideoElement,
+    useConvert: boolean,
     startTime = 0,
   ): Promise<boolean> => {
-    if (isClientTranscodeSupported()) {
+    if (useConvert) {
+      if (!isClientTranscodeSupported()) {
+        this.showError(
+          "Your browser doesn't support WebCodecs, which is required for converting.",
+        );
+        return false;
+      }
       const transcoder = this.createTranscoder(
         file,
         leftVideo,
@@ -1172,16 +1173,8 @@ export class App extends React.Component<AppProps, AppState> {
           }
         },
       );
-      try {
-        await transcoder.start();
-        return true;
-      } catch (err) {
-        console.warn(
-          "ClientTranscoder failed to start for local file, falling back to native playback:",
-          err,
-        );
-        this.stopConvert();
-      }
+      await transcoder.start();
+      return true;
     }
 
     const objectUrl = URL.createObjectURL(file);
@@ -1214,7 +1207,11 @@ export class App extends React.Component<AppProps, AppState> {
 
     URL.revokeObjectURL(objectUrl);
     this.localFileObjectUrl = undefined;
-    this.showError("Your browser can't play this file format.");
+    this.showError(
+      isClientTranscodeSupported()
+        ? "Your browser can't play this file format natively. Try enabling the convert option."
+        : "Your browser can't play this file format.",
+    );
     return false;
   };
 
@@ -1237,7 +1234,7 @@ export class App extends React.Component<AppProps, AppState> {
 
   startFileShare = async (
     useRelay: boolean,
-    options?: { direct?: boolean },
+    options?: { convert?: boolean; direct?: boolean },
   ) => {
     const isDirect = Boolean(options?.direct);
     if (useRelay && !isHlsPublishSupported()) {
@@ -1278,7 +1275,12 @@ export class App extends React.Component<AppProps, AppState> {
     this.isLocalStreamAFile = true;
 
     try {
-      const loaded = await this.loadFileOnVideo(file, leftVideo, 0);
+      const loaded = await this.loadFileOnVideo(
+        file,
+        leftVideo,
+        Boolean(options?.convert),
+        0,
+      );
       if (!loaded) {
         this.isLocalStreamAFile = false;
         return;
@@ -1780,9 +1782,7 @@ export class App extends React.Component<AppProps, AppState> {
   };
 
   isDirectFileShare = () => {
-    return (
-      this.playingFileShare() && this.state.roomMedia.endsWith("#direct")
-    );
+    return this.playingFileShare() && this.state.roomMedia.endsWith("#direct");
   };
 
   playingVBrowser = () => {
@@ -1948,8 +1948,8 @@ export class App extends React.Component<AppProps, AppState> {
     this.setState({
       fullScreen: Boolean(
         document.fullscreenElement ??
-          (document as Document & { webkitFullscreenElement?: Element | null })
-            .webkitFullscreenElement,
+        (document as Document & { webkitFullscreenElement?: Element | null })
+          .webkitFullscreenElement,
       ),
     });
     setTimeout(() => this.chatRef.current?.scrollToBottom(), 100);
@@ -2736,29 +2736,33 @@ export class App extends React.Component<AppProps, AppState> {
                       ></video>
                     )}
                     <div
-                        style={{
-                          color: softWhite,
-                          fontWeight: 400,
-                          fontSize: 10,
-                          lineHeight: "8px",
-                          position: "absolute",
-                          bottom: 0,
-                          right: 0,
-                          zIndex: 1,
-                        }}
-                      >
-                        {[
-Boolean(this.state.total) && Math.min(
-                          (this.state.downloaded / this.state.total) * 100,
-                          100,
-                        ).toFixed(2) +
-                          "% downloaded",
-                          Boolean(this.state.total) && formatSpeed(this.state.speed),
-                          Boolean(this.state.total) && this.state.connections +
-                          " connections",
-this.state.convertProgress !== undefined && (this.state.convertProgress * 100).toFixed(1) +
-                        "% converted",
-                        ].filter(Boolean).join(" - ")}
+                      style={{
+                        color: softWhite,
+                        fontWeight: 400,
+                        fontSize: 10,
+                        lineHeight: "8px",
+                        position: "absolute",
+                        bottom: 0,
+                        right: 0,
+                        zIndex: 1,
+                      }}
+                    >
+                      {[
+                        Boolean(this.state.total) &&
+                          Math.min(
+                            (this.state.downloaded / this.state.total) * 100,
+                            100,
+                          ).toFixed(2) + "% downloaded",
+                        Boolean(this.state.total) &&
+                          formatSpeed(this.state.speed),
+                        Boolean(this.state.total) &&
+                          this.state.connections + " connections",
+                        this.state.convertProgress !== undefined &&
+                          (this.state.convertProgress * 100).toFixed(1) +
+                            "% converted",
+                      ]
+                        .filter(Boolean)
+                        .join(" - ")}
                     </div>
                   </div>
                 </div>
