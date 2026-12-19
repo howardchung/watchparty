@@ -45,6 +45,13 @@ export async function getUser(uid: string) {
   return await admin.auth().getUser(uid);
 }
 
+export async function getUsers(uids: string[]) {
+  if (!config.FIREBASE_ADMIN_SDK_CONFIG) {
+    return null;
+  }
+  return admin.auth().getUsers(uids.map((uid) => ({ uid })));
+}
+
 export async function deleteUser(uid: string) {
   if (!config.FIREBASE_ADMIN_SDK_CONFIG) {
     return null;
