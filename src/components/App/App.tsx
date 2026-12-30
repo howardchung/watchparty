@@ -27,6 +27,7 @@ import {
   softWhite,
   getSavedPasswords,
 } from "../../utils/utils";
+import { getShareableOrigin } from "../../utils/desktop";
 import { generateName } from "../../utils/generateName";
 import { Chat } from "../Chat/Chat";
 import { TopBar } from "../TopBar/TopBar";
@@ -995,11 +996,15 @@ export class App extends React.Component<AppProps, AppState> {
   };
 
   // Functions for managing room settings
-  getInviteLink = (vanity: string) => {
+  getRoomPath = (vanity: string) => {
     if (vanity) {
-      return `${window.location.origin}/r/${vanity}`;
+      return `/r/${vanity}`;
     }
-    return `${window.location.origin}/watch${this.state.roomId}`;
+    return `/watch${this.state.roomId}`;
+  };
+
+  getInviteLink = (vanity: string) => {
+    return `${getShareableOrigin()}${this.getRoomPath(vanity)}`;
   };
 
   handleRoomState = (data: any) => {
@@ -1012,7 +1017,7 @@ export class App extends React.Component<AppProps, AppState> {
     this.setRoomDescription(data.roomDescription);
     this.setRoomTitleColor(data.roomTitleColor);
     this.setMediaPath(data.mediaPath);
-    window.history.replaceState("", "", this.getInviteLink(data.vanity));
+    window.history.replaceState("", "", this.getRoomPath(data.vanity));
   };
 
   setOwner = (owner: string) => {

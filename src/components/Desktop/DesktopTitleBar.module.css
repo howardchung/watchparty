@@ -1,0 +1,193 @@
+.titleBar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 36px;
+  z-index: 1100;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background-color: #1a1a1a;
+  border-bottom: 1px solid var(--mantine-color-dark-5);
+  color: whitesmoke;
+  user-select: none;
+  -webkit-app-region: drag;
+  font-family: var(--mantine-font-family);
+}
+
+.noDrag {
+  -webkit-app-region: no-drag;
+}
+
+.leftSection {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 10px;
+  min-width: 0;
+}
+
+.brandButton {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+  color: inherit;
+  transition: background-color 120ms ease;
+}
+
+.brandButton:hover {
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+.brandLogo {
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
+}
+
+.brandText {
+  display: flex;
+  align-items: center;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  line-height: 1;
+}
+
+.brandWatch {
+  color: #2185d0;
+}
+
+.brandParty {
+  color: #21ba45;
+}
+
+.divider {
+  width: 1px;
+  height: 18px;
+  background-color: var(--mantine-color-dark-5);
+  margin: 0 2px;
+}
+
+.centerSection {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pillButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 4px;
+  border: 1px solid var(--mantine-color-dark-5);
+  background-color: var(--mantine-color-dark-7);
+  color: whitesmoke;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.pillButton:hover {
+  background-color: var(--mantine-color-dark-6);
+  border-color: var(--mantine-color-dark-4);
+}
+
+.shortcutHint {
+  font-size: 10px;
+  color: var(--mantine-color-dimmed);
+  border: 1px solid var(--mantine-color-dark-5);
+  border-radius: 3px;
+  padding: 0 4px;
+  line-height: 15px;
+}
+
+.statusDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.statusOk {
+  background-color: #21ba45;
+  box-shadow: 0 0 6px rgba(33, 186, 69, 0.7);
+}
+
+.statusChecking {
+  background-color: #ffd700;
+}
+
+.statusError {
+  background-color: #e03131;
+}
+
+.serverHost {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rightSection {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  flex-shrink: 0;
+}
+
+.windowControls {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  margin-left: 4px;
+}
+
+.captionButton {
+  width: 46px;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  color: whitesmoke;
+  cursor: pointer;
+  transition: background-color 100ms ease;
+}
+
+.captionButton:hover {
+  background-color: rgba(255, 255, 255, 0.1);
+}
+
+.captionButton:active {
+  background-color: rgba(255, 255, 255, 0.16);
+}
+
+.closeButton:hover {
+  background-color: #e81123;
+  color: #ffffff;
+}
+
+.closeButton:active {
+  background-color: #c50f1f;
+  color: #ffffff;
+}
+
+@media (max-width: 760px) {
+  .shortcutHint,
+  .serverHost {
+    display: none;
+  }
+}
