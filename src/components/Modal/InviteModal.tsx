@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Modal, TextInput, ActionIcon } from "@mantine/core";
 import { IconCopy } from "@tabler/icons-react";
+import { getShareableUrl } from "../../utils/desktop";
 
 export const InviteModal = ({
   closeInviteModal,
@@ -8,9 +9,10 @@ export const InviteModal = ({
   closeInviteModal: () => void;
 }) => {
   const [inviteLinkCopied, setInviteLinkCopied] = useState(false);
+  const shareUrl = getShareableUrl();
 
   const handleCopyInviteLink = () => {
-    navigator.clipboard.writeText(window.location.href);
+    navigator.clipboard.writeText(shareUrl);
     setInviteLinkCopied(true);
   };
 
@@ -29,7 +31,7 @@ export const InviteModal = ({
             <IconCopy size={16} />
           </ActionIcon>
         }
-        defaultValue={window.location.href}
+        defaultValue={shareUrl}
       />
       {inviteLinkCopied && (
         <div style={{ marginTop: 15 }}>

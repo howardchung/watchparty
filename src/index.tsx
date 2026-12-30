@@ -18,6 +18,7 @@ import { Discord } from "./components/Discord/Discord";
 import config from "./config";
 import { DEFAULT_STATE, MetadataContext } from "./MetadataContext";
 import { createTheme, MantineProvider } from "@mantine/core";
+import { DesktopShell } from "./components/Desktop/DesktopShell";
 
 const theme = createTheme({
   /** Your theme override here */
@@ -70,6 +71,7 @@ class WatchParty extends React.Component {
       <MantineProvider theme={theme} forceColorScheme="dark">
         <MetadataContext.Provider value={this.state}>
           <BrowserRouter>
+            <DesktopShell />
             <Route
               path="/"
               exact

@@ -1,0 +1,71 @@
+.sourceCard {
+  display: flex;
+  flex-direction: column;
+  padding: 8px;
+  border-radius: var(--mantine-radius-md);
+  border: 2px solid var(--mantine-color-dark-5);
+  background-color: var(--mantine-color-dark-7);
+  color: whitesmoke;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.sourceCard:hover {
+  border-color: var(--mantine-color-dark-3);
+  background-color: var(--mantine-color-dark-6);
+}
+
+.sourceCardSelected {
+  border-color: #2185d0;
+  background-color: rgba(33, 133, 208, 0.14);
+}
+
+.thumbnailWrapper {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--mantine-radius-sm);
+  overflow: hidden;
+  background-color: #141414;
+  margin-bottom: 8px;
+}
+
+.thumbnail {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.sourceMeta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.appIcon {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  border-radius: 2px;
+}
+
+.sourceName {
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 12px;
+  margin-top: 12px;
+  border-top: 1px solid var(--mantine-color-dark-5);
+}

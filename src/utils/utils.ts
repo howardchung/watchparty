@@ -262,7 +262,13 @@ export const getIceServers = async (): Promise<RTCIceServer[]> => {
   return inflightIceServers;
 };
 
+const electronServerUrl =
+  typeof window !== "undefined"
+    ? window.electronAPI?.getServerUrlSync?.()
+    : undefined;
+
 export const serverPath =
+  electronServerUrl?.replace(/\/+$/, "") ||
   config.VITE_SERVER_HOST ||
   `${window.location.protocol}//${
     config.NODE_ENV === "development"
@@ -464,6 +470,6 @@ function uuidv4() {
   );
 }
 
-// Subtract header, URL row, button row, 3 gaps, controls
+// Subtract header, URL row, button row, 3 gaps, controls, and desktop title bar
 export const VIDEO_MAX_HEIGHT_CSS =
-  "calc(100vh - 64px - 36px - 36px - 4px - 4px - 4px - 32px)";
+  "calc(100vh - 64px - 36px - 36px - 4px - 4px - 4px - 32px - var(--desktop-titlebar-height, 0px))";

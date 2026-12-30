@@ -3,6 +3,7 @@ import { Modal, Button, Table } from "@mantine/core";
 import { SubscribeButton } from "../SubscribeButton/SubscribeButton";
 import { MetadataContext } from "../../MetadataContext";
 import { isHlsPublishSupported } from "../../utils/hlsPublisher";
+import { isElectron } from "../../utils/desktop";
 
 export const ScreenShareModal = ({
   closeModal,
@@ -13,6 +14,7 @@ export const ScreenShareModal = ({
 }) => {
   const { isSubscriber } = useContext(MetadataContext);
   const canRelay = isHlsPublishSupported();
+  const desktopClient = isElectron();
   const subscribeButton = <SubscribeButton />;
   return (
     <Modal
@@ -23,13 +25,23 @@ export const ScreenShareModal = ({
       size="auto"
     >
       <div>You're about to share your screen.</div>
-      <ul>
-        <li>This feature is only supported on Chrome and Edge on desktop.</li>
-        <li>
-          Audio sharing only works if sharing your entire screen or a browser
-          tab, not an application.
-        </li>
-      </ul>
+      {desktopClient ? (
+        <ul>
+          <li>Choose any connected display or open Windows application.</li>
+          <li>
+            System audio capture uses Windows loopback and can be toggled in the
+            screen picker.
+          </li>
+        </ul>
+      ) : (
+        <ul>
+          <li>This feature is only supported on Chrome and Edge on desktop.</li>
+          <li>
+            Audio sharing only works if sharing your entire screen or a browser
+            tab, not an application.
+          </li>
+        </ul>
+      )}
       <Table striped>
         <Table.Thead>
           <Table.Tr>

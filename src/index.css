@@ -1,8 +1,34 @@
+:root {
+  --desktop-titlebar-height: 0px;
+}
+
 html body {
   margin: 0;
   /* fix for scrollbar popping in and out at certain widths, but adds a permanent scrollbar */
   overflow-y: scroll;
   background-color: #222222;
+}
+
+html.electron-app body {
+  padding-top: var(--desktop-titlebar-height, 0px);
+}
+
+html.electron-app ::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+html.electron-app ::-webkit-scrollbar-track {
+  background: #1c1c1c;
+}
+
+html.electron-app ::-webkit-scrollbar-thumb {
+  background: #3a3a3a;
+  border-radius: 4px;
+}
+
+html.electron-app ::-webkit-scrollbar-thumb:hover {
+  background: #505050;
 }
 
 ::-webkit-scrollbar-corner {
