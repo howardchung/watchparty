@@ -19,7 +19,6 @@ import {
   formatTimestamp,
   getColorForStringHex,
   getDefaultPicture,
-  getOrCreateClientId,
   isEmojiString,
 } from "../../utils/utils";
 import { UserMenu } from "../UserMenu/UserMenu";
@@ -31,12 +30,12 @@ import {
 } from "react-transition-group";
 import { MetadataContext } from "../../MetadataContext";
 
-const clientId = getOrCreateClientId();
 const truncateReply = (input?: string, max = 30) =>
   input && input.length > max ? `${input.slice(0, max)}...` : input || "";
 
 interface ChatProps {
   chat: ChatMessage[];
+  clientId: string;
   nameMap: StringDict;
   pictureMap: StringDict;
   socket: Socket;
@@ -114,7 +113,7 @@ export class Chat extends React.Component<ChatProps> {
       msgId: id || this.state.reactionMenu.selectedMsgId,
       msgTimestamp: timestamp || this.state.reactionMenu.selectedMsgTimestamp,
     };
-    if (msg?.reactions?.[value].includes(clientId)) {
+    if (msg?.reactions?.[value].includes(this.props.clientId)) {
       this.props.socket.emit("CMD:removeReaction", data);
     } else {
       this.props.socket.emit("CMD:addReaction", data);
@@ -267,6 +266,7 @@ export class Chat extends React.Component<ChatProps> {
                     : ""
                 }
                 message={msg}
+                clientId={this.props.clientId}
                 pictureMap={this.props.pictureMap}
                 nameMap={this.props.nameMap}
                 formatMessage={this.formatMessage}
@@ -417,6 +417,7 @@ export class Chat extends React.Component<ChatProps> {
 
 const ChatMessage = ({
   message,
+  clientId,
   nameMap,
   pictureMap,
   formatMessage,
@@ -429,6 +430,7 @@ const ChatMessage = ({
   className,
 }: {
   message: ChatMessage;
+  clientId: string;
   nameMap: StringDict;
   pictureMap: StringDict;
   formatMessage: (cmd: string, msg?: string) => React.ReactNode;

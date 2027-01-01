@@ -44,6 +44,7 @@ const defaults = {
   SSL_CRT_FILE: "", // Optional, Filename of SSL cert (to use https)
   PORT: 8080, // Port to use for server
   HOST: "0.0.0.0", // Host interface to bind server to
+  CLIENT_ID_SECRET: "", // Optional secret for deriving stable room-scoped participant IDs across restarts/shards
   STATS_KEY: "", // Secret string to validate viewing stats
   BETA_USER_EMAILS: "", // Comma-delimited list of user emails to include in the beta
   CUSTOM_SETTINGS_HOSTNAME: "", // Hostname to send different config settings to client
