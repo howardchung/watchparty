@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import config from "./config.ts";
 import { Server, Socket } from "socket.io";
 import { getUser, validateUserToken } from "./utils/firebase.ts";
@@ -31,6 +32,26 @@ if (!config.VM_MANAGER_CONFIG) {
 
 // Max number of vBrowsers a single user can have assigned at once
 const MAX_VBROWSERS_PER_USER = 2;
+const DISCONNECT_CLEANUP_GRACE_MS = 15_000;
+
+function deriveClientId(clientToken: string): string {
+  const hash = crypto
+    .createHash("sha256")
+    .update(`watchparty-client:${clientToken}`)
+    .digest("hex");
+  return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+}
+
+interface Participant {
+  id: string;
+  socket: Socket;
+  name?: string;
+  picture?: string;
+  ts?: number;
+  isVideoChat?: boolean;
+  isMuted?: boolean;
+  isVideoMuted?: boolean;
+}
 
 // Extend the interface
 declare module "socket.io" {
@@ -50,8 +71,7 @@ export class Room {
   public paused = false;
   public loop = false;
   private chat: ChatMessage[] = [];
-  private nameMap: StringDict = {};
-  private pictureMap: StringDict = {};
+  private profileCache = new Map<string, { name?: string; picture?: string }>();
   public vBrowser: AssignedVM | undefined = undefined;
   public creator: string | undefined = undefined; // email of the user who created the room (just used for stats)
   public lock: string | undefined = undefined; // uid of the user who locked the room
@@ -59,11 +79,10 @@ export class Room {
 
   // Non-serialized state
   public roomId: string;
-  public roster: User[] = [];
+  private participants = new Map<string, Participant>();
+  private disconnectTimers = new Map<string, NodeJS.Timeout>();
   private lastTsMap = Date.now();
-  private tsMap: NumberDict = {};
   private io: Server;
-  private socketIdMap: StringDict = {};
   private tsInterval: NodeJS.Timeout | undefined = undefined;
   public isChatDisabled: boolean | undefined = undefined;
   public lastUpdateTime: Date = new Date();
@@ -82,6 +101,15 @@ export class Room {
       }
     | undefined = undefined;
 
+  public get roster(): User[] {
+    return Array.from(this.participants.values(), (p) => ({
+      id: p.id,
+      isVideoChat: p.isVideoChat,
+      isMuted: p.isMuted,
+      isVideoMuted: p.isVideoMuted,
+    }));
+  }
+
   constructor(
     io: Server,
     roomId: string,
@@ -95,22 +123,25 @@ export class Room {
     }
 
     this.tsInterval = setInterval(async () => {
-      // console.log(roomId, this.video, this.roster, this.tsMap, this.nameMap);
-      // Clean up the data of users who aren't in the room anymore
-      const memberIds = this.roster.map((p) => p.id);
-      Object.keys(this.tsMap).forEach((key) => {
-        if (!memberIds.includes(key)) {
-          delete this.tsMap[key];
-        }
-      });
       if (this.video) {
         this.lastTsMap = Date.now();
-        io.of(roomId).emit("REC:tsMap", this.tsMap);
+        io.of(roomId).emit("REC:tsMap", this.getTsMap());
       }
     }, 1000);
 
     io.of(roomId).use(async (socket, next) => {
       try {
+        const clientToken = socket.handshake.auth?.clientToken;
+        if (
+          typeof clientToken !== "string" ||
+          clientToken.length < 16 ||
+          clientToken.length > 200
+        ) {
+          next(new Error("Missing or invalid clientToken"));
+          return;
+        }
+        const clientId = deriveClientId(clientToken);
+
         if (postgres) {
           const result = await postgres.query(
             `SELECT password, owner, "isSubRoom" FROM room where "roomId" = $1`,
@@ -128,129 +159,76 @@ export class Room {
           const roomCapacity = isSubRoom
             ? config.ROOM_CAPACITY_SUB
             : config.ROOM_CAPACITY;
-          // A client that's already in the roster (e.g. reconnecting after a network drop
+          // A client that's already in the room (e.g. reconnecting after a network drop
           // before the old socket timed out) doesn't take an additional slot
-          const queryClientId = socket.handshake.query?.clientId;
-          const isReconnect =
-            typeof queryClientId === "string" &&
-            this.roster.some((user) => user.id === queryClientId);
+          const isReconnect = this.participants.has(clientId);
           if (
             roomCapacity &&
             !isReconnect &&
-            this.roster.length >= roomCapacity
+            this.participants.size >= roomCapacity
           ) {
             next(new Error("This room is full"));
             return;
           }
         }
-        // clientId is meant for things that shouldn't require login
-        // Anything sensitive (e.g. subscriber features, room lock) should be validated with uid and require login
-        // vbrowser controller, identify chat messages, video chat/screenshare signaling
-        // Used as keys for ephemeral room state (e.g. name, picture, timestamp)
 
-        // redis-based clientId spoof protection (session)
-        // Keep a map of clientIds to sessionIDs (a secret generated by client and stored in localstorage)
-        // If a clientId already exists in map, a matching sessionId must be provided, otherwise fail
-        // Otherwise, store it with some expiry
-        // Refresh the expiry on each successful connection
-        // Attacker can't spoof unless the user doesn't connect for a long time
-
-        // ALTERNATIVE: using crypto?
-        // What if we send back the client an encrypt or hmac of their clientID?
-        // Client can store in localstorage
-        // Can't be spoofed without the server's encryption key
-        // Attacker could try to bruteforce the key by trying all possibilities
-        // Client sends both the clear clientId and the hmac
-        // During transition, accept requests with no hmac
-        // We would need to turn on enforcement after a while (after all clients have updated)
-        // On connection, compute hmac of clear clientId and verify it matches what client sent
-        // We can accept query param clientHmac?
-
-        const clientId = socket.handshake.query?.clientId;
-        const sessionId = socket.handshake.auth.sessionId;
-        if (typeof clientId !== "string") {
-          next(new Error("Invalid clientId type"));
-          return;
-        }
-        // validate clientId is UUID, prevents prototype pollution
-        if (!isValidUUID(clientId)) {
-          next(new Error("Invalid clientId format"));
-          return;
-        }
-        // If Redis isn't enabled we'll just allow
-        if (redis) {
-          // clientIds are visible to everyone in the room, so a session secret is mandatory,
-          // otherwise anyone could connect as (and kick) another user
-          if (
-            typeof sessionId !== "string" ||
-            sessionId.length < 16 ||
-            sessionId.length > 200
-          ) {
-            next(new Error("Missing or invalid sessionId"));
-            return;
-          }
-          const key = "session:" + clientId;
-          const ttlSeconds = 60 * 60 * 24 * 7;
-          // Atomically claim the clientId if nobody has yet (avoids a get/set race)
-          const claimed = await redis.set(
-            key,
-            sessionId,
-            "EX",
-            ttlSeconds,
-            "NX",
-          );
-          if (!claimed) {
-            // Already claimed, passed ID must match
-            const savedSession = await redis.get(key);
-            if (savedSession !== sessionId) {
-              next(new Error("Incorrect sessionId"));
-              return;
-            }
-            // Refresh expiry
-            await redis.expire(key, ttlSeconds);
-          }
-        }
-
-        // Disconnect other sockets with this clientId
-        if (this.socketIdMap[clientId]) {
-          io.of(roomId).sockets.get(this.socketIdMap[clientId])?.disconnect();
-        }
-        // Keep track of the current socketID associated with this client (only used for signaling and kicking)
-        this.socketIdMap[clientId] = socket.id;
-        if (!this.roster.find((user) => user.id === clientId)) {
-          this.roster.push({ id: clientId });
-        }
+        socket.clientId = clientId;
+        socket.uid = "";
+        socket.isSub = false;
 
         next();
       } catch (e) {
-        // e.g. the DB or Redis is unavailable, refuse the connection instead of leaving it hanging
+        // e.g. the DB is unavailable, refuse the connection instead of leaving it hanging
         console.warn("socket auth failed for room %s:", this.roomId, e);
         next(new Error("Internal error"));
       }
     });
     io.of(roomId).on("connection", async (socket: Socket) => {
-      const clientId = socket.handshake.query?.clientId;
-      if (typeof clientId !== "string") {
-        // We already validated in middleware above, this is just to satisfy TS
+      const participantId = socket.clientId;
+      if (!participantId) {
         return;
       }
 
-      redisCount("connectStarts");
-      redisCountDistinct("connectStartsDistinct", clientId);
+      // Cancel any pending disconnect cleanup for this participant
+      const pendingTimer = this.disconnectTimers.get(participantId);
+      if (pendingTimer) {
+        clearTimeout(pendingTimer);
+        this.disconnectTimers.delete(participantId);
+      }
 
+      // Register or replace the participant's active socket.
+      // Swap socket BEFORE disconnecting the old one so onDisconnect ignores the stale socket
+      // and preserves roster / video-chat state without a flicker.
+      const existing = this.participants.get(participantId);
+      if (existing) {
+        const oldSocket = existing.socket;
+        existing.socket = socket;
+        if (oldSocket.id !== socket.id) {
+          oldSocket.disconnect();
+        }
+      } else {
+        const cached = this.profileCache.get(participantId);
+        this.participants.set(participantId, {
+          id: participantId,
+          socket,
+          name: cached?.name,
+          picture: cached?.picture,
+        });
+      }
+
+      redisCount("connectStarts");
+      redisCountDistinct("connectStartsDistinct", participantId);
+
+      socket.emit("REC:clientId", participantId);
       socket.emit("REC:host", this.getHostState());
-      socket.emit("REC:nameMap", this.nameMap);
-      socket.emit("REC:pictureMap", this.pictureMap);
-      socket.emit("REC:tsMap", this.tsMap);
+      socket.emit("REC:nameMap", this.getNameMap());
+      socket.emit("REC:pictureMap", this.getPictureMap());
+      socket.emit("REC:tsMap", this.getTsMap());
       socket.emit("REC:lock", this.lock);
       socket.emit("chatinit", this.chat);
       socket.emit("playlist", this.playlist);
       this.getRoomState(socket);
       io.of(roomId).emit("roster", this.getRosterForApp());
-
-      socket.clientId = clientId;
-      socket.uid = "";
-      socket.isSub = false;
 
       // Check if this socket matches this.lock UID
       const validateLock = () => {
@@ -390,22 +368,92 @@ export class Room {
     });
   }
 
+  private getReferencedChatIds = (): Set<string> => {
+    const ids = new Set<string>();
+    for (const msg of this.chat) {
+      if (msg.id) {
+        ids.add(msg.id);
+      }
+      if (msg.replyToUserId) {
+        ids.add(msg.replyToUserId);
+      }
+      if (msg.reactions) {
+        for (const users of Object.values(msg.reactions)) {
+          for (const u of users) {
+            ids.add(u);
+          }
+        }
+      }
+    }
+    return ids;
+  };
+
+  private pruneProfileCache = () => {
+    const referenced = this.getReferencedChatIds();
+    for (const id of this.profileCache.keys()) {
+      if (!referenced.has(id) && !this.participants.has(id)) {
+        this.profileCache.delete(id);
+      }
+    }
+  };
+
+  private getNameMap = (): StringDict => {
+    const map: StringDict = {};
+    for (const [id, profile] of this.profileCache.entries()) {
+      if (profile.name !== undefined) {
+        map[id] = profile.name;
+      }
+    }
+    for (const [id, p] of this.participants.entries()) {
+      if (p.name !== undefined) {
+        map[id] = p.name;
+      }
+    }
+    return map;
+  };
+
+  private getPictureMap = (): StringDict => {
+    const map: StringDict = {};
+    for (const [id, profile] of this.profileCache.entries()) {
+      if (profile.picture !== undefined) {
+        map[id] = profile.picture;
+      }
+    }
+    for (const [id, p] of this.participants.entries()) {
+      if (p.picture !== undefined) {
+        map[id] = p.picture;
+      }
+    }
+    return map;
+  };
+
+  private getTsMap = (): NumberDict => {
+    const map: NumberDict = {};
+    for (const [id, p] of this.participants.entries()) {
+      if (p.ts !== undefined) {
+        map[id] = p.ts;
+      }
+    }
+    return map;
+  };
+
   public serialize = () => {
-    // Get the set of IDs with messages in chat
-    // Only serialize roster and picture ID for those people, to save space
-    const chatIDs = new Set(this.chat.map((msg) => msg.id));
+    // Only serialize names/pictures for IDs referenced in chat (authors, replies, reactions)
+    const chatIDs = this.getReferencedChatIds();
     const abbrNameMap: StringDict = {};
-    Object.keys(this.nameMap).forEach((id) => {
-      if (chatIDs.has(id)) {
-        abbrNameMap[id] = this.nameMap[id];
-      }
-    });
     const abbrPictureMap: StringDict = {};
-    Object.keys(this.pictureMap).forEach((id) => {
-      if (chatIDs.has(id)) {
-        abbrPictureMap[id] = this.pictureMap[id];
+    for (const id of chatIDs) {
+      const p = this.participants.get(id);
+      const cached = this.profileCache.get(id);
+      const name = p?.name ?? cached?.name;
+      const picture = p?.picture ?? cached?.picture;
+      if (name !== undefined) {
+        abbrNameMap[id] = name;
       }
-    });
+      if (picture !== undefined) {
+        abbrPictureMap[id] = picture;
+      }
+    }
     return JSON.stringify({
       video: this.video,
       videoTS: this.videoTS,
@@ -441,10 +489,20 @@ export class Room {
       this.chat = roomObj.chat;
     }
     if (roomObj.nameMap) {
-      this.nameMap = roomObj.nameMap;
+      for (const [id, name] of Object.entries(roomObj.nameMap as StringDict)) {
+        const entry = this.profileCache.get(id) ?? {};
+        entry.name = name;
+        this.profileCache.set(id, entry);
+      }
     }
     if (roomObj.pictureMap) {
-      this.pictureMap = roomObj.pictureMap;
+      for (const [id, picture] of Object.entries(
+        roomObj.pictureMap as StringDict,
+      )) {
+        const entry = this.profileCache.get(id) ?? {};
+        entry.picture = picture;
+        this.profileCache.set(id, entry);
+      }
     }
     if (roomObj.vBrowser) {
       this.vBrowser = roomObj.vBrowser;
@@ -498,19 +556,19 @@ export class Room {
     if (this.tsInterval) {
       clearInterval(this.tsInterval);
     }
+    for (const timer of this.disconnectTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.disconnectTimers.clear();
     // Unregister the namespace so it doesn't linger (or get duplicated on reload)
     this.io._nsps.delete(this.roomId);
   };
 
   public getRosterForStats = () => {
-    return this.roster.map((p) => ({
+    return Array.from(this.participants.values(), (p) => ({
       id: p.id,
-      name: this.nameMap[p.id] || p.id,
-      ts: this.tsMap[p.id],
-      // TODO this will not work behind nginx reverse proxy, pass it and read from X-Real-IP instead
-      // socket.handshake.headers["x-real-ip"]
-      // ip: this.io.of(this.roomId).sockets.get(p.id)?.request?.socket
-      //   ?.remoteAddress,
+      name: p.name || p.id,
+      ts: p.ts,
     }));
   };
 
@@ -528,12 +586,14 @@ export class Room {
   };
 
   protected getRosterForApp = (): User[] => {
-    return this.roster.map((p) => {
-      return {
-        ...p,
-        isScreenShare: p.id === this.getSharerId(),
-      };
-    });
+    const sharerId = this.getSharerId();
+    return Array.from(this.participants.values(), (p) => ({
+      id: p.id,
+      isVideoChat: p.isVideoChat,
+      isMuted: p.isMuted,
+      isVideoMuted: p.isVideoMuted,
+      isScreenShare: p.id === sharerId,
+    }));
   };
 
   private getHostState = (): HostState => {
@@ -618,10 +678,12 @@ export class Room {
     this.subtitle = "";
     this.loop = false;
     this.playbackRate = 1;
-    this.tsMap = {};
+    for (const p of this.participants.values()) {
+      p.ts = undefined;
+    }
     this.preventTSUpdate = true;
     setTimeout(() => (this.preventTSUpdate = false), 1000);
-    this.io.of(this.roomId).emit("REC:tsMap", this.tsMap);
+    this.io.of(this.roomId).emit("REC:tsMap", {});
     this.io.of(this.roomId).emit("REC:host", this.getHostState());
     if (socket && data) {
       const chatMsg = { id: socket.clientId, cmd: "host", msg: data };
@@ -640,16 +702,22 @@ export class Room {
     if (this.isChatDisabled && !chatMsg.cmd) {
       return;
     }
+    const participant = socket?.clientId
+      ? this.participants.get(socket.clientId)
+      : undefined;
     const chatWithTime: ChatMessage = {
       ...chatMsg,
       timestamp: new Date().toISOString(),
-      videoTS: socket?.clientId ? this.tsMap[socket.clientId] : undefined,
+      videoTS: participant?.ts,
     };
     if (socket?.isSub) {
       chatWithTime.isSub = true;
     }
     this.chat.push(chatWithTime);
-    this.chat = this.chat.splice(-100);
+    if (this.chat.length > 100) {
+      this.chat = this.chat.splice(-100);
+      this.pruneProfileCache();
+    }
     this.io.of(this.roomId).emit("REC:chat", chatWithTime);
   };
 
@@ -660,16 +728,28 @@ export class Room {
     if (data && data.length > 50) {
       return;
     }
-    this.nameMap[socket.clientId] = data;
-    this.io.of(this.roomId).emit("REC:nameMap", this.nameMap);
+    const participant = this.participants.get(socket.clientId);
+    if (!participant) {
+      return;
+    }
+    participant.name = data;
+    this.io
+      .of(this.roomId)
+      .emit("REC:nameUpdate", { id: socket.clientId, name: data });
   };
 
   private changeUserPicture = (socket: Socket, data: string) => {
     if (data && data.length > 10000) {
       return;
     }
-    this.pictureMap[socket.clientId] = data;
-    this.io.of(this.roomId).emit("REC:pictureMap", this.pictureMap);
+    const participant = this.participants.get(socket.clientId);
+    if (!participant) {
+      return;
+    }
+    participant.picture = data;
+    this.io
+      .of(this.roomId)
+      .emit("REC:pictureUpdate", { id: socket.clientId, picture: data });
   };
 
   private startHosting = async (socket: Socket, data: string) => {
@@ -795,7 +875,7 @@ export class Room {
     const chatMsg = {
       id: socket.clientId,
       cmd: "play",
-      msg: this.tsMap[socket.clientId]?.toString(),
+      msg: this.participants.get(socket.clientId)?.ts?.toString(),
     };
     this.paused = false;
     this.addChatMessage(socket, chatMsg);
@@ -806,7 +886,7 @@ export class Room {
     const chatMsg = {
       id: socket.clientId,
       cmd: "pause",
-      msg: this.tsMap[socket.clientId]?.toString(),
+      msg: this.participants.get(socket.clientId)?.ts?.toString(),
     };
     this.paused = true;
     this.addChatMessage(socket, chatMsg);
@@ -874,8 +954,10 @@ export class Room {
     // Later sends will have higher values so subtract the difference
     // Add 1 as we will emit 1 second from the last one
     const timeSinceTsMap = Date.now() - this.lastTsMap;
-    // console.log(socket.clientId, 'offset', offset, 'ms');
-    this.tsMap[socket.clientId] = data - timeSinceTsMap / 1000 + 1;
+    const participant = this.participants.get(socket.clientId);
+    if (participant) {
+      participant.ts = data - timeSinceTsMap / 1000 + 1;
+    }
   };
 
   private isValidChatMessage = (msg: string | undefined) => {
@@ -987,7 +1069,7 @@ export class Room {
   };
 
   private joinVideo = async (socket: Socket) => {
-    const match = this.roster.find((user) => user.id === socket.clientId);
+    const match = this.participants.get(socket.clientId);
     if (match) {
       match.isVideoChat = true;
       redisCount("videoChatStarts");
@@ -996,7 +1078,7 @@ export class Room {
   };
 
   private leaveVideo = async (socket: Socket) => {
-    const match = this.roster.find((user) => user.id === socket.clientId);
+    const match = this.participants.get(socket.clientId);
     if (match) {
       match.isVideoChat = false;
       match.isMuted = false;
@@ -1010,7 +1092,7 @@ export class Room {
     if (!data) {
       return;
     }
-    const match = this.roster.find((user) => user.id === socket.clientId);
+    const match = this.participants.get(socket.clientId);
     if (match) {
       if (typeof data.isMuted === "boolean") {
         match.isMuted = data.isMuted;
@@ -1136,7 +1218,7 @@ export class Room {
         return;
       }
 
-      // Log the vbrowser creation by uid and clientid
+      // Log the vbrowser creation by uid and clientId
       if (redis) {
         const expireTime = getStartOfDay() / 1000 + 86400;
         if (clientId) {
@@ -1214,7 +1296,7 @@ export class Room {
       // changing the video or starting another one replaces/clears the queue entry.
       while (this.vBrowserQueue === queue) {
         const { queueTime, isLarge, region, uid, roomId, clientId } = queue;
-        if (this.roster.length === 0) {
+        if (this.participants.size === 0) {
           // Room became empty while waiting in queue
           break;
         }
@@ -1615,11 +1697,10 @@ export class Room {
     if (!data) {
       return;
     }
-    const fromClientId = socket.clientId;
-    const toId = this.socketIdMap[data.to];
-    if (toId) {
-      this.io.of(this.roomId).to(toId).emit(eventName, {
-        from: fromClientId,
+    const target = this.participants.get(data.to);
+    if (target) {
+      target.socket.emit(eventName, {
+        from: socket.clientId,
         msg: data.msg,
         sharer: data.sharer,
       });
@@ -1628,19 +1709,44 @@ export class Room {
 
   private onDisconnect = (socket: Socket) => {
     const { clientId } = socket;
-    // Disconnecting socket is the current one
-    if (socket.id === this.socketIdMap[clientId]) {
-      let index = this.roster.findIndex((user) => user.id === clientId);
-      if (index > -1) {
-        this.roster.splice(index, 1);
+    const participant = this.participants.get(clientId);
+    // Only clean up if the disconnecting socket is still the active one for this participant
+    if (participant && participant.socket === socket) {
+      if (participant.name !== undefined || participant.picture !== undefined) {
+        this.profileCache.set(clientId, {
+          name: participant.name,
+          picture: participant.picture,
+        });
       }
+      this.participants.delete(clientId);
+      this.pruneProfileCache();
       this.io.of(this.roomId).emit("roster", this.getRosterForApp());
-      delete this.tsMap[clientId];
-      delete this.socketIdMap[clientId];
+
+      // If this user was sharing or controlling vBrowser, give a grace period to reconnect
+      // before clearing stale room state.
+      const isSharer = this.getSharerId() === clientId;
+      const isController = this.vBrowser?.controllerClient === clientId;
+      if (isSharer || isController) {
+        const existingTimer = this.disconnectTimers.get(clientId);
+        if (existingTimer) {
+          clearTimeout(existingTimer);
+        }
+        const timer = setTimeout(() => {
+          this.disconnectTimers.delete(clientId);
+          if (this.participants.has(clientId)) {
+            return;
+          }
+          if (this.getSharerId() === clientId) {
+            this.cmdHost(null, "");
+          }
+          if (this.vBrowser?.controllerClient === clientId) {
+            this.vBrowser.controllerClient = "";
+            this.io.of(this.roomId).emit("REC:changeController", "");
+          }
+        }, DISCONNECT_CLEANUP_GRACE_MS);
+        this.disconnectTimers.set(clientId, timer);
+      }
     }
-    // Keep namemap/picturemap so old chat messages still render correctly after disconnect
-    // When serializing we only write values with messages in chat
-    // This will keep growing in memory until the room is unloaded
   };
 
   private kickUser = async (raw: unknown) => {
@@ -1648,12 +1754,10 @@ export class Room {
     if (!data) {
       return;
     }
-    const userToBeKickedSocket = this.io
-      .of(this.roomId)
-      .sockets.get(this.socketIdMap[data.userToBeKicked]);
-    if (userToBeKickedSocket) {
-      userToBeKickedSocket.emit("kicked");
-      userToBeKickedSocket.disconnect();
+    const target = this.participants.get(data.userToBeKicked);
+    if (target) {
+      target.socket.emit("kicked");
+      target.socket.disconnect();
     }
   };
 
@@ -1675,13 +1779,8 @@ export class Room {
         return msg.id !== data.author;
       });
     }
+    this.pruneProfileCache();
     this.io.of(this.roomId).emit("chatinit", this.chat);
     return;
   };
-}
-
-function isValidUUID(id: string) {
-  return /^[0-9A-F]{8}-[0-9A-F]{4}-[4][0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}$/i.test(
-    id,
-  );
 }

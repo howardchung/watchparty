@@ -9,8 +9,7 @@ import {
   serverPath,
   testAutoplay,
   openFileSelector,
-  getOrCreateClientId,
-  getOrCreateSessionId,
+  getOrCreateClientToken,
   calculateMedian,
   getUserImage,
   isYouTube,
@@ -113,8 +112,6 @@ window.watchparty = {
   videoPCs: {},
 };
 
-const clientId = getOrCreateClientId();
-
 interface AppProps {
   vanity?: string;
   urlRoomId?: string;
@@ -122,6 +119,7 @@ interface AppProps {
 
 interface AppState {
   state: "starting" | "connected";
+  myId: string;
   roomMedia: string;
   roomSubtitle: string;
   roomPaused: boolean;
@@ -200,8 +198,10 @@ interface AppState {
 export class App extends React.Component<AppProps, AppState> {
   static contextType = MetadataContext;
   declare context: React.ContextType<typeof MetadataContext>;
+  private myId = "";
   state: AppState = {
     state: "starting",
+    myId: "",
     roomMedia: "",
     roomPaused: false,
     roomSubtitle: "",
@@ -382,16 +382,19 @@ export class App extends React.Component<AppProps, AppState> {
     const socket = io(serverPath + roomId, {
       transports: ["websocket"],
       query: {
-        clientId,
         password,
         shard,
         roomId: roomId.slice(1),
       },
       auth: {
-        sessionId: getOrCreateSessionId(),
+        clientToken: getOrCreateClientToken(),
       },
     });
     this.socket = socket;
+    socket.on("REC:clientId", (id: string) => {
+      this.myId = id;
+      this.setState({ myId: id });
+    });
     socket.on("connect", async () => {
       this.setState({
         state: "connected",
@@ -821,7 +824,7 @@ export class App extends React.Component<AppProps, AppState> {
           this.state.roomPlaybackRate === 0
         ) {
           const leader = this.getLeaderTime();
-          const delta = leader - data[clientId];
+          const delta = leader - data[this.myId];
           // Set leader pbr to 1
           let pbr = 1;
           // Add .01 pbr for each 100ms delay
@@ -836,7 +839,7 @@ export class App extends React.Component<AppProps, AppState> {
         }
         if (this.state.roomSubtitle) {
           const sharer = this.state.participants.find((p) => p.isScreenShare);
-          if (sharer && sharer.id !== clientId) {
+          if (sharer && sharer.id !== this.myId) {
             // Sync only if someone is sharing and it's not us
             const sharerTime = this.state.tsMap[sharer.id];
             this.Player().syncSubtitles(sharerTime);
@@ -847,8 +850,24 @@ export class App extends React.Component<AppProps, AppState> {
     socket.on("REC:nameMap", (data: StringDict) => {
       this.setState({ nameMap: data });
     });
+    socket.on("REC:nameUpdate", (data: { id: string; name: string }) => {
+      if (!data?.id) {
+        return;
+      }
+      this.setState((prev) => ({
+        nameMap: { ...prev.nameMap, [data.id]: data.name },
+      }));
+    });
     socket.on("REC:pictureMap", (data: StringDict) => {
       this.setState({ pictureMap: data });
+    });
+    socket.on("REC:pictureUpdate", (data: { id: string; picture: string }) => {
+      if (!data?.id) {
+        return;
+      }
+      this.setState((prev) => ({
+        pictureMap: { ...prev.pictureMap, [data.id]: data.picture },
+      }));
     });
     socket.on("REC:lock", (data: string) => {
       this.setState({ roomLock: data });
@@ -1550,7 +1569,7 @@ export class App extends React.Component<AppProps, AppState> {
       return;
     }
     const sharer = this.state.participants.find((p) => p.isScreenShare);
-    const selfId = getOrCreateClientId();
+    const selfId = this.myId;
     const localTrack = this.localStreamToPublish?.getVideoTracks()[0];
     if (localTrack && !localTrack.onended) {
       // Stop sharing if the local stream stops
@@ -1807,7 +1826,7 @@ export class App extends React.Component<AppProps, AppState> {
       (this.playingFileShare() && !this.isDirectFileShare())
     ) {
       const sharer = this.state.participants.find((p) => p.isScreenShare);
-      return sharer?.id !== getOrCreateClientId();
+      return sharer?.id !== this.myId;
     }
     return false;
   };
@@ -2508,7 +2527,7 @@ export class App extends React.Component<AppProps, AppState> {
                               },
                             ]}
                           ></Select>
-                          {this.state.controller === clientId && (
+                          {this.state.controller === this.state.myId && (
                             <Button
                               color={
                                 this.state.vBrowserTouchControls
@@ -2702,10 +2721,10 @@ export class App extends React.Component<AppProps, AppState> {
                     this.getVBrowserPass() &&
                     this.getVBrowserHost() ? (
                       <VBrowser
-                        username={clientId}
+                        username={this.state.myId}
                         password={this.getVBrowserPass()}
                         hostname={this.getVBrowserHost()}
-                        controlling={this.state.controller === clientId}
+                        controlling={this.state.controller === this.state.myId}
                         resolution={this.state.vBrowserResolution}
                         quality={this.state.vBrowserQuality}
                         doPlay={this.localPlay}
@@ -2885,6 +2904,7 @@ export class App extends React.Component<AppProps, AppState> {
                 >
                   <VideoChat
                     socket={this.socket}
+                    clientId={this.state.myId}
                     participants={this.state.participants}
                     nameMap={this.state.nameMap}
                     pictureMap={this.state.pictureMap}
@@ -2897,6 +2917,7 @@ export class App extends React.Component<AppProps, AppState> {
               )}
               <Chat
                 chat={this.state.chat}
+                clientId={this.state.myId}
                 nameMap={this.state.nameMap}
                 pictureMap={this.state.pictureMap}
                 socket={this.socket}

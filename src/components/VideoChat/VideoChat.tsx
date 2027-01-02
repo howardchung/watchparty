@@ -13,7 +13,6 @@ import { Socket } from "socket.io-client";
 
 import {
   formatTimestamp,
-  getOrCreateClientId,
   getColorForStringHex,
   getDefaultPicture,
   getIceServers,
@@ -54,6 +53,7 @@ const PEER_PRUNE_GRACE_MS = 8_000;
 
 interface VideoChatProps {
   socket: Socket;
+  clientId: string;
   participants: User[];
   pictureMap: StringDict;
   nameMap: StringDict;
@@ -223,7 +223,7 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
     if (!audioEl) {
       return;
     }
-    const selfId = getOrCreateClientId();
+    const selfId = this.props.clientId;
     if (id === selfId) {
       if (!audioEl.muted) {
         audioEl.muted = true;
@@ -283,7 +283,7 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
     }
     this.speakingInterval = window.setInterval(() => {
       const nextSpeaking: Record<string, boolean> = {};
-      const selfId = getOrCreateClientId();
+      const selfId = this.props.clientId;
       // Local mic speaking detection via AudioContext analyser
       const localEntry = this.analysers.get(selfId);
       if (localEntry && this.getAudioWebRTC()) {
@@ -420,7 +420,7 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
       return concurrent;
     }
 
-    const selfId = getOrCreateClientId();
+    const selfId = this.props.clientId;
     const isOfferer = selfId < id;
     const peer = new WebRTCPeer({
       iceServers,
@@ -586,7 +586,7 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
     void getIceServers();
     window.watchparty.ourStream = stream;
 
-    const selfId = getOrCreateClientId();
+    const selfId = this.props.clientId;
     this.trackAudioForSpeaking(selfId, stream);
     this.setState({ inCall: true }, () => {
       this.attachVideoToElement(selfId, stream);
@@ -671,7 +671,7 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
           }
           ourStream.addTrack(newTrack);
           await this.replaceTrackOnAllPeers("video", newTrack);
-          const selfId = getOrCreateClientId();
+          const selfId = this.props.clientId;
           this.attachVideoToElement(selfId, ourStream);
           void this.refreshDevices();
         }
@@ -717,7 +717,7 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
           }
           ourStream.addTrack(newTrack);
           await this.replaceTrackOnAllPeers("audio", newTrack);
-          const selfId = getOrCreateClientId();
+          const selfId = this.props.clientId;
           this.untrackAudioForSpeaking(selfId);
           this.trackAudioForSpeaking(selfId, ourStream);
           void this.refreshDevices();
@@ -758,7 +758,7 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
       });
       ourStream.addTrack(newTrack);
       await this.replaceTrackOnAllPeers("audio", newTrack);
-      const selfId = getOrCreateClientId();
+      const selfId = this.props.clientId;
       this.untrackAudioForSpeaking(selfId);
       this.trackAudioForSpeaking(selfId, ourStream);
       this.setState({ selectedAudioId: deviceId });
@@ -791,7 +791,7 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
       });
       ourStream.addTrack(newTrack);
       await this.replaceTrackOnAllPeers("video", newTrack);
-      const selfId = getOrCreateClientId();
+      const selfId = this.props.clientId;
       this.attachVideoToElement(selfId, ourStream);
     } catch (e) {
       console.warn("[VideoChat] switchVideoDevice failed:", e);
@@ -803,7 +803,7 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
       return;
     }
     this.setState({ selectedOutputId: deviceId });
-    const selfId = getOrCreateClientId();
+    const selfId = this.props.clientId;
     for (const [id, el] of this.audioRefs.entries()) {
       if (id !== selfId && el && typeof (el as any).setSinkId === "function") {
         void (el as any).setSinkId(deviceId).catch(() => {});
@@ -843,7 +843,7 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
       return;
     }
     const videoPCs = window.watchparty.videoPCs;
-    const selfId = getOrCreateClientId();
+    const selfId = this.props.clientId;
 
     // Grace-period prune for users who temporarily disappear during a server restart
     const activeIds = new Set(
@@ -907,7 +907,7 @@ export class VideoChat extends React.Component<VideoChatProps, VideoChatState> {
       position: "relative",
       display: "block",
     };
-    const selfId = getOrCreateClientId();
+    const selfId = this.props.clientId;
     const supportsSinkId =
       typeof HTMLMediaElement !== "undefined" &&
       typeof (HTMLMediaElement.prototype as any).setSinkId === "function";

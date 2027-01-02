@@ -356,26 +356,15 @@ export async function openFileSelector(accept?: string) {
   });
 }
 
-export function getOrCreateClientId() {
-  let clientId = window.localStorage.getItem("watchparty-clientid");
-  if (!clientId) {
-    // Generate a new clientID and save it
-    // This requires https, so fallback to JS implementation if needed
-    clientId = createUuid();
-    window.localStorage.setItem("watchparty-clientid", clientId);
+export function getOrCreateClientToken() {
+  let token = window.localStorage.getItem("watchparty-clienttoken");
+  if (!token) {
+    // Reuse existing private sessionId if present so returning users keep a stable token
+    token =
+      window.localStorage.getItem("watchparty-sessionid") || createUuid();
+    window.localStorage.setItem("watchparty-clienttoken", token);
   }
-  return clientId;
-}
-
-export function getOrCreateSessionId() {
-  let sessionId = window.localStorage.getItem("watchparty-sessionid");
-  if (!sessionId) {
-    // Generate a new sessionID and save it
-    // This requires https, so fallback to JS implementation if needed
-    sessionId = createUuid();
-    window.localStorage.setItem("watchparty-sessionid", sessionId);
-  }
-  return sessionId;
+  return token;
 }
 
 export function addAndSavePassword(roomId: string, password: string) {
