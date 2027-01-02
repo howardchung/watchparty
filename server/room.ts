@@ -34,23 +34,12 @@ if (!config.VM_MANAGER_CONFIG) {
 const MAX_VBROWSERS_PER_USER = 2;
 const DISCONNECT_CLEANUP_GRACE_MS = 15_000;
 
-const CLIENT_ID_SECRET =
-  config.CLIENT_ID_SECRET || crypto.randomBytes(32).toString("hex");
-
-function deriveParticipantId(clientToken: string, roomId: string): string {
+function deriveClientId(clientToken: string): string {
   const hash = crypto
-    .createHmac("sha256", CLIENT_ID_SECRET)
-    .update(`participant:${roomId}:${clientToken}`)
+    .createHash("sha256")
+    .update(`watchparty-client:${clientToken}`)
     .digest("hex");
   return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
-}
-
-function deriveClientHash(clientToken: string): string {
-  return crypto
-    .createHmac("sha256", CLIENT_ID_SECRET)
-    .update(`analytics:${clientToken}`)
-    .digest("hex")
-    .slice(0, 32);
 }
 
 interface Participant {
@@ -68,7 +57,6 @@ interface Participant {
 declare module "socket.io" {
   interface Socket {
     clientId: string;
-    clientHash: string;
     uid: string;
     isSub: boolean;
   }
@@ -110,7 +98,6 @@ export class Room {
         region: string;
         uid: string;
         clientId: string;
-        clientHash: string;
       }
     | undefined = undefined;
 
@@ -153,8 +140,7 @@ export class Room {
           next(new Error("Missing or invalid clientToken"));
           return;
         }
-        const participantId = deriveParticipantId(clientToken, this.roomId);
-        const clientHash = deriveClientHash(clientToken);
+        const clientId = deriveClientId(clientToken);
 
         if (postgres) {
           const result = await postgres.query(
@@ -175,7 +161,7 @@ export class Room {
             : config.ROOM_CAPACITY;
           // A client that's already in the room (e.g. reconnecting after a network drop
           // before the old socket timed out) doesn't take an additional slot
-          const isReconnect = this.participants.has(participantId);
+          const isReconnect = this.participants.has(clientId);
           if (
             roomCapacity &&
             !isReconnect &&
@@ -186,8 +172,7 @@ export class Room {
           }
         }
 
-        socket.clientId = participantId;
-        socket.clientHash = clientHash;
+        socket.clientId = clientId;
         socket.uid = "";
         socket.isSub = false;
 
@@ -232,7 +217,7 @@ export class Room {
       }
 
       redisCount("connectStarts");
-      redisCountDistinct("connectStartsDistinct", socket.clientHash);
+      redisCountDistinct("connectStartsDistinct", participantId);
 
       socket.emit("REC:clientId", participantId);
       socket.emit("REC:host", this.getHostState());
@@ -1194,7 +1179,7 @@ export class Room {
       socket.emit("errorMessage", "Invalid vBrowser input");
       return;
     }
-    const { clientId, clientHash, uid, isSub } = socket;
+    const { clientId, uid, isSub } = socket;
     // Only one VM per room: a second start would leak whichever VM is assigned first
     if (this.vBrowser || this.vBrowserQueue) {
       socket.emit(
@@ -1233,20 +1218,20 @@ export class Room {
         return;
       }
 
-      // Log the vbrowser creation by uid and clientHash
+      // Log the vbrowser creation by uid and clientId
       if (redis) {
         const expireTime = getStartOfDay() / 1000 + 86400;
-        if (clientHash) {
+        if (clientId) {
           const clientCount = await redis.zincrby(
             "vBrowserClientIDs",
             1,
-            clientHash,
+            clientId,
           );
           redis.expireat("vBrowserClientIDs", expireTime);
           const clientMinutes = await redis.zincrby(
             "vBrowserClientIDMinutes",
             1,
-            clientHash,
+            clientId,
           );
           redis.expireat("vBrowserClientIDMinutes", expireTime);
         }
@@ -1301,7 +1286,6 @@ export class Room {
       region,
       uid,
       clientId,
-      clientHash,
     };
     this.vBrowserQueue = queue;
     const VBROWSER_QUEUE_TIMEOUT_MS = 5 * 60 * 1000;
@@ -1311,8 +1295,7 @@ export class Room {
       // Keep going only while this request is still the active one. Stopping the vBrowser,
       // changing the video or starting another one replaces/clears the queue entry.
       while (this.vBrowserQueue === queue) {
-        const { queueTime, isLarge, region, uid, roomId, clientId, clientHash } =
-          queue;
+        const { queueTime, isLarge, region, uid, roomId, clientId } = queue;
         if (this.participants.size === 0) {
           // Room became empty while waiting in queue
           break;
@@ -1377,7 +1360,7 @@ export class Room {
           this.vBrowser = assignment;
           this.vBrowser.controllerClient = clientId;
           this.vBrowser.creatorUID = uid;
-          this.vBrowser.creatorClientID = clientHash;
+          this.vBrowser.creatorClientID = clientId;
           const assignEnd = Date.now();
           const assignElapsed = assignEnd - Number(queueTime);
           try {
