@@ -64,7 +64,7 @@ interface SearchResult extends PlaylistVideo {
   size?: string | number;
   seeders?: string;
   magnet?: string;
-  type: "youtube" | "file" | "magnet";
+  type: "youtube" | "file" | "magnet" | "twitch";
   url: string;
   name: string;
   duration: number;

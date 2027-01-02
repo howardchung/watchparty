@@ -27,6 +27,10 @@ import { resolveShard } from "./utils/resolveShard.ts";
 import { makeRoomName, makeUserName } from "./utils/moniker.ts";
 import { getStats } from "./utils/getStats.ts";
 import { getHlsFile, putHlsFile } from "./utils/hlsRelay.ts";
+import {
+  fetchTwitchMasterPlaylist,
+  fetchTwitchVariantPlaylist,
+} from "./utils/twitch.ts";
 import { attachVBrowserGateway } from "./utils/vbrowserGateway.ts";
 import { getIceServers } from "./utils/iceServers.ts";
 
@@ -384,6 +388,31 @@ app.get("/youtubePlaylist/:playlistId", async (req, res) => {
   } catch {
     res.status(500).json({ error: "youtube error" });
   }
+});
+
+app.get("/twitch/playlist.m3u8", async (req, res) => {
+  const rawUrl = typeof req.query.url === "string" ? req.query.url : "";
+  const result = await fetchTwitchVariantPlaylist(rawUrl);
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  res.setHeader("Content-Type", "application/vnd.apple.mpegurl");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+  res.send(result.m3u8);
+});
+
+app.get("/twitch/:channel/master.m3u8", async (req, res) => {
+  const result = await fetchTwitchMasterPlaylist(String(req.params.channel));
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  res.setHeader("Content-Type", "application/vnd.apple.mpegurl");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+  res.send(result.m3u8);
 });
 
 app.post("/createRoom", async (req, res) => {

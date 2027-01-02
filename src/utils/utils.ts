@@ -101,13 +101,99 @@ export const isMagnet = (input: string) => {
   return input.startsWith("magnet:");
 };
 
+const TWITCH_CHANNEL_RE = /^[a-zA-Z0-9_]{1,25}$/;
+const TWITCH_RESERVED_PATHS = new Set([
+  "activate",
+  "bits",
+  "broadcast",
+  "communities",
+  "creatorcamp",
+  "dashboard",
+  "directory",
+  "downloads",
+  "drops",
+  "embed",
+  "friends",
+  "inventory",
+  "jobs",
+  "login",
+  "logout",
+  "messages",
+  "moderator",
+  "p",
+  "payments",
+  "popout",
+  "prime",
+  "privacy",
+  "products",
+  "safety",
+  "search",
+  "settings",
+  "signup",
+  "store",
+  "subscriptions",
+  "team",
+  "terms",
+  "turbo",
+  "u",
+  "videos",
+  "wallet",
+]);
+
+export const getTwitchChannel = (input: string): string | null => {
+  try {
+    const url = new URL(input);
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      return null;
+    }
+    const host = url.hostname.toLowerCase();
+    if (
+      host !== "twitch.tv" &&
+      host !== "www.twitch.tv" &&
+      host !== "m.twitch.tv"
+    ) {
+      return null;
+    }
+    const segments = url.pathname.split("/").filter(Boolean);
+    if (segments.length !== 1) {
+      return null;
+    }
+    const channel = segments[0].toLowerCase();
+    return TWITCH_CHANNEL_RE.test(channel) &&
+      !TWITCH_RESERVED_PATHS.has(channel)
+      ? channel
+      : null;
+  } catch {
+    return null;
+  }
+};
+
+export const isTwitch = (input: string) => {
+  return getTwitchChannel(input) !== null;
+};
+
+export const getTwitchChannelFromProxyUrl = (input: string): string | null => {
+  try {
+    const url = input.startsWith("/")
+      ? new URL(input, window.location.origin)
+      : new URL(input);
+    const match = url.pathname.match(
+      /^\/twitch\/([a-zA-Z0-9_]{1,25})\/master\.m3u8$/,
+    );
+    return match ? match[1].toLowerCase() : null;
+  } catch {
+    return null;
+  }
+};
+
 // Direct links to video files, i.e. things the browser can fetch and play (or convert) as a plain media file.
-// Excludes pages/streams that are resolved or played by dedicated players (YouTube, HLS, DASH, Reddit
+// Excludes pages/streams that are resolved or played by dedicated players (YouTube, Twitch, HLS, DASH, Reddit
 // links that the server resolves, etc.)
 export const isDirectVideoUrl = (input: string) => {
   return (
     isHttp(input) &&
     !isYouTube(input) &&
+    !isTwitch(input) &&
     !isHls(input) &&
     !isDash(input) &&
     !isMpegTs(input) &&

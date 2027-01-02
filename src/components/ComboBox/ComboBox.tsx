@@ -5,6 +5,7 @@ import {
   getYouTubeResults,
   isHttp,
   isMagnet,
+  isTwitch,
   isYouTube,
 } from "../../utils/utils";
 import { examples } from "../../utils/examples";
@@ -61,6 +62,9 @@ export class ComboBox extends React.Component<ComboBoxProps, ComboBoxState> {
         let type: SearchResult["type"] = "file";
         if (isYouTube(query)) {
           type = "youtube";
+        }
+        if (isTwitch(query)) {
+          type = "twitch";
         }
         if (isMagnet(query)) {
           type = "magnet";
@@ -161,7 +165,7 @@ export class ComboBox extends React.Component<ComboBoxProps, ComboBoxState> {
           </ActionIcon>
         }
         leftSection={this.state.loading ? <Loader size="sm" /> : <IconLink />}
-        placeholder="Enter video file URL, magnet link, YouTube link, or YouTube search term"
+        placeholder="Enter video file URL, Twitch stream, magnet link, YouTube link, or YouTube search term"
         value={
           this.state.inputMedia !== undefined
             ? this.state.inputMedia

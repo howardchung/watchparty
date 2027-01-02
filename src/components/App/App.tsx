@@ -13,6 +13,8 @@ import {
   calculateMedian,
   getUserImage,
   isYouTube,
+  getTwitchChannel,
+  getTwitchChannelFromProxyUrl,
   isMagnet,
   isHttp,
   isHls,
@@ -288,6 +290,7 @@ export class App extends React.Component<AppProps, AppState> {
   hlsPublishTokens = new Map<string, string>();
   hlsRelayUrl: string | null = null;
   hlsRelayAbortController: AbortController | null = null;
+  hlsNetworkRetries = 0;
   ytDebounce = true;
   localStreamToPublish?: MediaStream;
   localFileObjectUrl?: string;
@@ -535,6 +538,10 @@ export class App extends React.Component<AppProps, AppState> {
           // Unless the user is sharing a file, because we play it in leftVideo and capture stream
           if (!this.isLocalStreamAFile) {
             this.stopConvert();
+            if (window.watchparty.hls) {
+              window.watchparty.hls.stopLoad();
+              window.watchparty.hls.detachMedia();
+            }
             this.HTMLInterface.pauseVideo();
           }
           this.YouTubeInterface.stopVideo();
@@ -1362,12 +1369,12 @@ export class App extends React.Component<AppProps, AppState> {
       leftVideo.src = src;
       return;
     }
+    this.hlsNetworkRetries = 0;
     if (!window.watchparty.hls) {
       const Hls = (await import("hls.js")).default;
       const hls = new Hls({ liveSyncDurationCount: 1 });
-      let networkRetries = 0;
       hls.on(Hls.Events.LEVEL_LOADED, (_, data) => {
-        networkRetries = 0;
+        this.hlsNetworkRetries = 0;
         const isLiveStream = data.details.live;
         this.setState({ isLiveStream });
         console.log("HLS level loaded: isLive %s", isLiveStream);
@@ -1376,11 +1383,30 @@ export class App extends React.Component<AppProps, AppState> {
         if (!data.fatal) {
           return;
         }
-        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRetries < 5) {
-          networkRetries += 1;
+        const statusCode = data.response?.code;
+        const isNotFound =
+          data.details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR &&
+          statusCode === 404;
+        if (
+          data.type === Hls.ErrorTypes.NETWORK_ERROR &&
+          !isNotFound &&
+          this.hlsNetworkRetries < 5
+        ) {
+          this.hlsNetworkRetries += 1;
           hls.startLoad();
         } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
           hls.recoverMediaError();
+        } else {
+          hls.stopLoad();
+          this.setState({ loading: false });
+          if (
+            isNotFound &&
+            getTwitchChannelFromProxyUrl(this.state.roomMedia)
+          ) {
+            this.showError("Twitch channel is offline or not found");
+          } else {
+            this.showError("Failed to load HLS stream");
+          }
         }
       });
       window.watchparty.hls = hls;
@@ -2054,8 +2080,16 @@ export class App extends React.Component<AppProps, AppState> {
     this.localSetMute(!this.Player().isMuted());
   };
 
+  resolveMediaUrl = (value: string) => {
+    const twitchChannel = getTwitchChannel(value);
+    if (twitchChannel) {
+      return `${serverPath}/twitch/${encodeURIComponent(twitchChannel)}/master.m3u8`;
+    }
+    return value;
+  };
+
   roomSetMedia = (value: string) => {
-    this.socket.emit("CMD:host", value);
+    this.socket.emit("CMD:host", this.resolveMediaUrl(value));
   };
 
   setConvertEnabled = (convertEnabled: boolean) => {
@@ -2073,7 +2107,7 @@ export class App extends React.Component<AppProps, AppState> {
   };
 
   roomPlaylistAdd = (value: string) => {
-    this.socket.emit("CMD:playlistAdd", value);
+    this.socket.emit("CMD:playlistAdd", this.resolveMediaUrl(value));
   };
 
   roomPlaylistMove = (index: number, toIndex: number) => {
@@ -2108,6 +2142,10 @@ export class App extends React.Component<AppProps, AppState> {
     // Show the whole URL for youtube
     if (this.usingYoutube()) {
       return input;
+    }
+    const twitchChannel = getTwitchChannelFromProxyUrl(input);
+    if (twitchChannel) {
+      return `https://www.twitch.tv/${twitchChannel}`;
     }
     if (input.startsWith("screenshare://")) {
       const sharer = this.state.participants.find((user) => user.isScreenShare);

@@ -15,6 +15,10 @@ import {
 import { type QueryResult } from "pg";
 import { Docker } from "./vm/docker.ts";
 import { createHlsStream, deleteHlsStream } from "./utils/hlsRelay.ts";
+import {
+  getTwitchChannel,
+  getTwitchChannelFromProxyUrl,
+} from "./utils/twitch.ts";
 import { getVBrowserProxyPath } from "./utils/vbrowserGateway.ts";
 
 // Stateless pool instance to use for VMs if full management isn't needed
@@ -798,12 +802,18 @@ export class Room {
     }
     redisCount("playlistAdds");
     const youtubeVideoId = getYoutubeVideoID(data);
+    const twitchChannel =
+      getTwitchChannel(data) ?? getTwitchChannelFromProxyUrl(data);
     const item = {
-      name: data,
-      channel: "Video URL",
+      name: twitchChannel ? `twitch.tv/${twitchChannel}` : data,
+      channel: twitchChannel ? "Twitch" : "Video URL",
       duration: 0,
       url: data,
-      type: data.startsWith("magnet:") ? "magnet" : "file",
+      type: data.startsWith("magnet:")
+        ? "magnet"
+        : twitchChannel
+          ? "twitch"
+          : "file",
     };
     let video: PlaylistVideo | null = null;
     try {

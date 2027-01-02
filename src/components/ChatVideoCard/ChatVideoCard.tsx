@@ -5,6 +5,7 @@ import { decodeEntities, formatTimestamp } from "../../utils/utils";
 import classes from "./ChatVideoCard.module.css";
 import {
   IconArrowUp,
+  IconBrandTwitch,
   IconBrandYoutubeFilled,
   IconFile,
   IconMagnetFilled,
@@ -96,6 +97,7 @@ const ChatVideoCard: React.FC<{
         </div>
         <div style={{ flexShrink: 0 }}>
           {video.type === "youtube" && <IconBrandYoutubeFilled color="red" />}
+          {video.type === "twitch" && <IconBrandTwitch color="#9146FF" />}
           {video.type === "file" && <IconFile />}
           {video.type === "magnet" && <IconMagnetFilled />}
         </div>
