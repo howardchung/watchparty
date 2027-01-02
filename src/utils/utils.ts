@@ -202,15 +202,73 @@ export const isDirectVideoUrl = (input: string) => {
 };
 
 // Files smaller than this are assumed not to be the video we want (samples, subtitles, NFOs, etc.)
-const MIN_VIDEO_FILE_BYTES = 10 * 1024 * 1024;
+export const MIN_VIDEO_FILE_BYTES = 10 * 1024 * 1024;
+
+export const isLargeVideoFile = (file?: { length?: number } | null) => {
+  return typeof file?.length === "number" && file.length >= MIN_VIDEO_FILE_BYTES;
+};
 
 // If exactly one file in a multi-file source (e.g. a torrent) is big enough to plausibly be the video, return it
 // so it can be played without asking the user to choose.
 export const pickSingleLargeFile = <T extends { length: number }>(
   files: T[],
 ): T | undefined => {
-  const large = files.filter((f) => f.length >= MIN_VIDEO_FILE_BYTES);
+  const large = files.filter((f) => isLargeVideoFile(f));
   return large.length === 1 ? large[0] : undefined;
+};
+
+const STREAM_FILE_SIZES_PREFIX = "watchparty-stream-sizes:";
+const streamFileSizesCache = new Map<string, number[]>();
+
+export const getStreamDataUrl = (input: string) => {
+  if (!input.includes("/stream?torrent=")) {
+    return undefined;
+  }
+  return input
+    .replace("/stream?torrent=", "/data?torrent=")
+    .replace(/&fileIndex=\d+$/, "");
+};
+
+export const cacheStreamFileSizes = (
+  dataUrl: string,
+  files: { length: number }[],
+) => {
+  const sizes = files.map((f) => f.length);
+  streamFileSizesCache.set(dataUrl, sizes);
+  try {
+    window.sessionStorage.setItem(
+      STREAM_FILE_SIZES_PREFIX + dataUrl,
+      JSON.stringify(sizes),
+    );
+  } catch {
+    // Ignore storage errors (e.g. quota exceeded or private browsing)
+  }
+};
+
+export const getCachedStreamFileSizes = (mediaUrl: string) => {
+  const dataUrl = getStreamDataUrl(mediaUrl);
+  if (!dataUrl) {
+    return undefined;
+  }
+  const cached = streamFileSizesCache.get(dataUrl);
+  if (cached) {
+    return cached;
+  }
+  try {
+    const raw = window.sessionStorage.getItem(
+      STREAM_FILE_SIZES_PREFIX + dataUrl,
+    );
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        streamFileSizesCache.set(dataUrl, parsed);
+        return parsed;
+      }
+    }
+  } catch {
+    // Ignore storage/parse errors
+  }
+  return undefined;
 };
 
 export const isHls = (input: string) => {

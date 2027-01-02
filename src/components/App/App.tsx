@@ -21,7 +21,9 @@ import {
   isScreenShare,
   isFileShare,
   isDirectVideoUrl,
+  isLargeVideoFile,
   pickSingleLargeFile,
+  getCachedStreamFileSizes,
   isVBrowser,
   isDash,
   VIDEO_MAX_HEIGHT_CSS,
@@ -2216,12 +2218,16 @@ export class App extends React.Component<AppProps, AppState> {
       this.socket.emit("CMD:playlistNext", url);
       return;
     }
-    // Play next fileIndex
+    // Play next fileIndex for stream links if the next file is a large file (likely video)
     const re = /&fileIndex=(\d+)$/;
     const match = re.exec(this.state.roomMedia);
     if (match) {
       const fileIndex = match[1];
       const nextNum = Number(fileIndex) + 1;
+      const sizes = getCachedStreamFileSizes(this.state.roomMedia);
+      if (!sizes || !isLargeVideoFile({ length: sizes[nextNum] })) {
+        return;
+      }
       const nextUrl = this.state.roomMedia.replace(
         /&fileIndex=(\d+)$/,
         `&fileIndex=${nextNum}`,

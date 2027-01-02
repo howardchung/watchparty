@@ -1,5 +1,6 @@
 import React from "react";
 import {
+  cacheStreamFileSizes,
   debounce,
   getYouTubeResults,
   getStreamPathResults,
@@ -54,12 +55,15 @@ export class SearchComponent extends React.Component<SearchComponentProps> {
 
   onSelectItem = async (result: SearchResult) => {
     this.props.setShowMultiSelect(true);
-    let response = await fetch(
+    const dataUrl =
       this.context.streamPath +
-        "/data?torrent=" +
-        encodeURIComponent(result.magnet!),
-    );
+      "/data?torrent=" +
+      encodeURIComponent(result.magnet!);
+    let response = await fetch(dataUrl);
     let metadata = await response.json();
+    if (Array.isArray(metadata?.files)) {
+      cacheStreamFileSizes(dataUrl, metadata.files);
+    }
     // console.log(metadata);
     const multiStreamSelection = metadata.files.map((file: any, i: number) => ({
       ...file,
